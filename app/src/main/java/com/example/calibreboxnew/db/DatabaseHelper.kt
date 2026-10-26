@@ -22,6 +22,11 @@ object DatabaseHelper {
         libraryId: String
     ) {
         withContext(Dispatchers.IO) {
+            // Close any previous connection so it isn't leaked or left open while the file is replaced
+            driver?.close()
+            driver = null
+            database = null
+
             val dbFile = context.getDatabasePath("metadata_$libraryId.db")
 
             val cleanPath = "/${calibreLibraryPath.trim('/')}/metadata.db".replace("//", "/")

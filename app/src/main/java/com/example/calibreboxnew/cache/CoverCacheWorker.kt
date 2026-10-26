@@ -4,13 +4,13 @@ package com.example.calibreboxnew.cache
 
 
 import android.content.Context
-import android.graphics.BitmapFactory
 import android.util.Log
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
-import com.example.calibreboxnew.SettingsHelper
+import com.example.calibreboxnew.data.repositories.LibraryRepository
 import com.example.calibreboxnew.db.DatabaseHelper
 import com.example.calibreboxnew.dropbox.DropboxHelper
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -22,13 +22,17 @@ class CoverCacheWorker(
 
     override suspend fun doWork(): Result {
         return withContext(Dispatchers.IO) {
-            val currentLibrary = SettingsHelper.getCurrentLibrary(context)
-            val calibreLibraryPath = currentLibrary?.dropboxPath
-            if (calibreLibraryPath == null) {
-                Log.e("CoverCacheWorker", "Calibre library path is not set. Cannot run worker.")
+            val libraryId = inputData.getString("libraryId")
+            if (libraryId == null) {
+                Log.e("CoverCacheWorker", "Library ID is missing. Cannot cache covers.")
                 return@withContext Result.failure()
             }
-            val libraryId = currentLibrary.id
+            val library = LibraryRepository(context).getLibraryById(libraryId)
+            if (library == null) {
+                Log.e("CoverCacheWorker", "Library $libraryId no longer exists. Cannot cache covers.")
+                return@withContext Result.failure()
+            }
+            val calibreLibraryPath = library.dropboxPath
 
             // Ensure Dropbox client is initialized. This is crucial for background work.
             if (DropboxHelper.getClient() == null) {
@@ -46,7 +50,7 @@ class CoverCacheWorker(
             Log.d("CoverCacheWorker", "Starting background cover caching...")
 
             // Re-initialize DB to get the book list in the background thread
-            DatabaseHelper.init(context, calibreLibraryPath, sharedLinkUrl = currentLibrary.sharedLinkUrl, libraryId = libraryId)
+            DatabaseHelper.init(context, calibreLibraryPath, sharedLinkUrl = library.sharedLinkUrl, libraryId = libraryId)
             val books = DatabaseHelper.getBooks()
 
             if (books.isEmpty()) {
@@ -54,46 +58,58 @@ class CoverCacheWorker(
                 return@withContext Result.success()
             }
 
-            var coversCached = 0
-            var coversSkipped = 0
+            var coversReady = 0
+            var coversUnavailable = 0
 
-            books.forEach { book ->
-                // Check if the book has a cover and if it's NOT already in the cache
-                if (book.has_cover == true && CoverCacheHelper.getCover(context, libraryId, book.id) == null) {
-                    try {
+            for (book in books) {
+                if (book.has_cover != true) {
+                    coversUnavailable++
+                    continue
+                }
+                try {
+                    val cover = CoverCacheHelper.getOrLoadCover(
+                        context,
+                        libraryId,
+                        book.id,
+                        isBackground = true
+                    ) {
                         val coverPath =
                             "/${calibreLibraryPath.trim('/')}/${book.path}/cover.jpg".replace(
                                 "//",
                                 "/"
                             )
                         val outputStream = ByteArrayOutputStream()
-                        DropboxHelper.downloadFile(context, coverPath, outputStream)
-                        val imageBytes = outputStream.toByteArray()
-
-                        if (imageBytes.isNotEmpty()) {
-                            val downloadedBitmap =
-                                BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size)
-                            if (downloadedBitmap != null) {
-                                CoverCacheHelper.saveCover(context, libraryId, book.id, downloadedBitmap)
-                                coversCached++
-                            }
+                        if (library.sharedLinkUrl != null) {
+                            DropboxHelper.downloadFileFromSharedLink(
+                                context,
+                                library.sharedLinkUrl,
+                                "${book.path}/cover.jpg",
+                                outputStream
+                            )
+                        } else {
+                            DropboxHelper.downloadFile(context, coverPath, outputStream)
                         }
-                    } catch (e: Exception) {
-                        // Log error but continue with the next book
-                        Log.e(
-                            "CoverCacheWorker",
-                            "Failed to cache cover for book '${book.title}' (ID: ${book.id})",
-                            e
-                        )
+                        outputStream.toByteArray()
                     }
-                } else {
-                    coversSkipped++
+                    if (cover != null) {
+                        coversReady++
+                    } else {
+                        coversUnavailable++
+                    }
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    Log.e(
+                        "CoverCacheWorker",
+                        "Failed to cache cover for book '${book.title}' (ID: ${book.id})",
+                        e
+                    )
+                    coversUnavailable++
                 }
             }
 
             Log.d(
                 "CoverCacheWorker",
-                "Background caching finished. Cached: $coversCached, Skipped (already exist): $coversSkipped"
+                "Background caching finished. Covers ready: $coversReady, unavailable: $coversUnavailable"
             )
             return@withContext Result.success()
         }

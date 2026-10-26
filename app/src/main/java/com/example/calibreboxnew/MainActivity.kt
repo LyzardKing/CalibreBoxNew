@@ -2,7 +2,7 @@ package com.example.calibreboxnew
 
 import com.example.calibreboxnew.cache.CacheCleanupWorker
 import android.content.Context
-import android.graphics.BitmapFactory
+import android.graphics.Bitmap
 import android.os.Bundle
 import android.util.Log
 import androidx.activity.ComponentActivity
@@ -41,6 +41,7 @@ import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
+import androidx.work.workDataOf
 import com.dropbox.core.android.Auth
 import com.example.calibreboxnew.cache.CoverCacheHelper
 import com.example.calibreboxnew.cache.CoverCacheWorker
@@ -60,8 +61,38 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import androidx.compose.runtime.snapshotFlow
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.TimeUnit
+
+private suspend fun loadLibraryCover(
+    context: Context,
+    libraryId: String,
+    calibreLibraryPath: String,
+    sharedLinkUrl: String?,
+    book: GetAllBookDetails,
+    isBackground: Boolean = false
+): Bitmap? = CoverCacheHelper.getOrLoadCover(
+    context = context,
+    libraryId = libraryId,
+    bookId = book.id,
+    isBackground = isBackground
+) {
+    val coverPath = if (sharedLinkUrl != null) {
+        "${book.path}/cover.jpg"
+    } else {
+        "/${calibreLibraryPath.trim('/')}/${book.path}/cover.jpg".replace("//", "/")
+    }
+    val outputStream = ByteArrayOutputStream()
+    if (sharedLinkUrl != null) {
+        DropboxHelper.downloadFileFromSharedLink(context, sharedLinkUrl, coverPath, outputStream)
+    } else {
+        DropboxHelper.downloadFile(context, coverPath, outputStream)
+    }
+    outputStream.toByteArray()
+}
 
 class MainActivity : ComponentActivity() {
 
@@ -168,7 +199,17 @@ class MainActivity : ComponentActivity() {
                         isRefreshing = false
                     }
                     DatabaseHelper.init(context, currentPath, sharedLinkUrl = currentLibrary?.sharedLinkUrl, libraryId = currentLibrary?.id ?: "default")
-                    allBooks = DatabaseHelper.getBooks()
+                    val books = DatabaseHelper.getBooks()
+                    allBooks = books
+                    if (books.isNotEmpty()) {
+                        currentLibrary?.let { library ->
+                            val cacheWorkRequest =
+                                OneTimeWorkRequestBuilder<CoverCacheWorker>()
+                                    .setInputData(workDataOf("libraryId" to library.id))
+                                    .build()
+                            WorkManager.getInstance(context).enqueue(cacheWorkRequest)
+                        }
+                    }
                 } catch (e: Exception) {
                     Log.e("MainScreen", "Error loading books", e)
                     libraryError = e.message ?: "Failed to load library"
@@ -203,13 +244,6 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-
-        LaunchedEffect(allBooks.isNotEmpty()) {
-            if (allBooks.isNotEmpty()) {
-                val cacheWorkRequest = OneTimeWorkRequestBuilder<CoverCacheWorker>().build()
-                WorkManager.getInstance(context).enqueue(cacheWorkRequest)
-            }
-        }
 
         // --- SIDEBAR DEFINITION ---
         ModalNavigationDrawer(
@@ -546,6 +580,7 @@ class MainActivity : ComponentActivity() {
         onRefresh: () -> Unit
     ) {
         var selectedBook by remember { mutableStateOf<GetAllBookDetails?>(null) }
+        val context = LocalContext.current
 
         if (books.isEmpty() && !isRefreshing) {
             Box(
@@ -564,6 +599,38 @@ class MainActivity : ComponentActivity() {
             gridState.scrollToItem(0)
         }
 
+        LaunchedEffect(
+            gridState,
+            books,
+            currentLibrary?.id,
+            currentLibrary?.sharedLinkUrl,
+            calibreLibraryPath
+        ) {
+            snapshotFlow {
+                val visibleItems = gridState.layoutInfo.visibleItemsInfo
+                val lastVisibleIndex = visibleItems.maxOfOrNull { it.index } ?: -1
+                val columnCount = visibleItems.maxOfOrNull { it.column + 1 } ?: 1
+                lastVisibleIndex to columnCount
+            }.distinctUntilChanged().collectLatest { (lastVisibleIndex, columnCount) ->
+                val library = currentLibrary ?: return@collectLatest
+                val firstPrefetchIndex = lastVisibleIndex + 1
+                val lastPrefetchIndex =
+                    (lastVisibleIndex + columnCount * 2).coerceAtMost(books.lastIndex)
+                for (index in firstPrefetchIndex..lastPrefetchIndex) {
+                    val book = books[index]
+                    if (book.has_cover == true) {
+                        loadLibraryCover(
+                            context,
+                            library.id,
+                            calibreLibraryPath,
+                            library.sharedLinkUrl,
+                            book
+                        )
+                    }
+                }
+            }
+        }
+
         PullToRefreshBox(
             isRefreshing = isRefreshing,
             onRefresh = onRefresh
@@ -579,6 +646,7 @@ class MainActivity : ComponentActivity() {
                 items(books, key = { "${currentLibrary?.id ?: "default"}_${it.id}" }) { book ->
                     BookCoverItem(
                         book = book,
+                        libraryId = currentLibrary?.id ?: "default",
                         calibreLibraryPath = calibreLibraryPath,
                         sharedLinkUrl = currentLibrary?.sharedLinkUrl,
                         onBookClicked = { selectedBook = it }
@@ -601,64 +669,31 @@ class MainActivity : ComponentActivity() {
     @Composable
     fun BookCoverItem(
         book: GetAllBookDetails,
+        libraryId: String,
         calibreLibraryPath: String,
         sharedLinkUrl: String?,
         onBookClicked: (GetAllBookDetails) -> Unit
     ) {
-        var imageBitmap by remember(calibreLibraryPath, sharedLinkUrl, book.id) { mutableStateOf<ImageBitmap?>(null) }
+        var imageBitmap by remember(libraryId, calibreLibraryPath, sharedLinkUrl, book.id) { mutableStateOf<ImageBitmap?>(null) }
         val context = LocalContext.current
 
-        LaunchedEffect(calibreLibraryPath, sharedLinkUrl, book.id) {
+        LaunchedEffect(libraryId, calibreLibraryPath, sharedLinkUrl, book.id) {
             if (book.has_cover == true) {
-                withContext(Dispatchers.IO) {
-                    try {
-                        val libraryId = calibreLibraryPath.hashCode().toString()
-                        
-                        // Check if we're still active before proceeding
-                        if (!isActive) return@withContext
-                        
-                        val cachedCover = CoverCacheHelper.getCover(context, libraryId, book.id)
-                        if (cachedCover != null) {
-                            if (!isActive) return@withContext
-                            withContext(Dispatchers.Main) {
-                                imageBitmap = cachedCover.asImageBitmap()
-                            }
-                        } else {
-                            if (!isActive) return@withContext
-                            
-                            val coverPath = if (sharedLinkUrl != null) {
-                                "${book.path}/cover.jpg"
-                            } else {
-                                "/${calibreLibraryPath.trim('/')}/${book.path}/cover.jpg".replace("//", "/")
-                            }
-                            val outputStream = ByteArrayOutputStream()
-                            if (sharedLinkUrl != null) {
-                                DropboxHelper.downloadFileFromSharedLink(context, sharedLinkUrl, coverPath, outputStream)
-                            } else {
-                                DropboxHelper.downloadFile(context, coverPath, outputStream)
-                            }
-                            
-                            if (!isActive) return@withContext
-                            
-                            val imageBytes = outputStream.toByteArray()
-                            if (imageBytes.isNotEmpty()) {
-                                val downloadedBitmap = BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size)
-                                if (downloadedBitmap != null) {
-                                    CoverCacheHelper.saveCover(context, libraryId, book.id, downloadedBitmap)
-                                    if (!isActive) return@withContext
-                                    withContext(Dispatchers.Main) {
-                                        imageBitmap = downloadedBitmap.asImageBitmap()
-                                    }
-                                }
-                            }
-                        }
-                    } catch (e: kotlinx.coroutines.CancellationException) {
-                        // Expected when library changes - just cancel silently
-                        Log.d("BookCoverItem", "Cover load cancelled for book ${book.id}")
-                        throw e // Re-throw to properly cancel the coroutine
-                    } catch (e: Exception) {
-                        Log.e("BookCoverItem", "Failed to load cover for book ${book.id}", e)
+                try {
+                    val cover = loadLibraryCover(
+                        context,
+                        libraryId,
+                        calibreLibraryPath,
+                        sharedLinkUrl,
+                        book
+                    )
+                    if (isActive) {
+                        imageBitmap = cover?.asImageBitmap()
                     }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.e("BookCoverItem", "Failed to load cover for book ${book.id}", e)
                 }
             } else {
                 imageBitmap = null

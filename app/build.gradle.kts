@@ -19,7 +19,9 @@ plugins {
 
 android {
     namespace = "com.example.calibreboxnew"
+    // AGP 8.13.2 requires Android 35 build tools.
     compileSdk = 36
+    buildToolsVersion = "36.0.0"
 
     sourceSets {
         getByName("main") {

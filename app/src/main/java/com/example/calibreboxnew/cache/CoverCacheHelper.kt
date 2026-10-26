@@ -3,13 +3,28 @@ package com.example.calibreboxnew.cache
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.util.LruCache
 import android.util.Log
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 
 object CoverCacheHelper {
+
+    private const val TARGET_WIDTH = 360
+    private const val TARGET_HEIGHT = 540
+    private val foregroundDownloads = AtomicInteger()
+    private val coverLocks = ConcurrentHashMap<String, Mutex>()
+    private val memoryCache = object : LruCache<String, Bitmap>(
+        (Runtime.getRuntime().maxMemory() / 8).toInt()
+    ) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
+    }
 
     private fun getCacheDir(context: Context, libraryId: String): File {
         // Create a library-specific subdirectory for covers
@@ -22,6 +37,7 @@ object CoverCacheHelper {
     }
 
     fun clearCache(context: Context, libraryId: String? = null) {
+        memoryCache.evictAll()
         val cacheDir = if (libraryId != null) {
             File(context.cacheDir, "covers/$libraryId")
         } else {
@@ -38,49 +54,94 @@ object CoverCacheHelper {
     }
 
     private fun getCoverFile(context: Context, libraryId: String, bookId: Long): File {
-        // Use the book's unique ID for the filename within the library-specific directory
         return File(getCacheDir(context, libraryId), "$bookId.jpg")
     }
 
-    fun saveCover(context: Context, libraryId: String, bookId: Long, bitmap: Bitmap) {
-        val file = getCoverFile(context, libraryId, bookId)
+    suspend fun getOrLoadCover(
+        context: Context,
+        libraryId: String,
+        bookId: Long,
+        isBackground: Boolean = false,
+        download: suspend () -> ByteArray
+    ): Bitmap? {
+        val key = "$libraryId/$bookId"
+        memoryCache.get(key)?.let { return it }
+
+        val coverLock = coverLocks.computeIfAbsent(key) { Mutex() }
+        coverLock.lock()
+        var foregroundDownloadStarted = false
         try {
-            // Calculate the height to maintain aspect ratio
-            // val aspectRatio = bitmap.height.toFloat() / bitmap.width.toFloat()
-            // val thumbnailHeight = (THUMBNAIL_WIDTH * aspectRatio).toInt()
-
-            // Create a scaled-down version of the bitmap
-            // val thumbnailBitmap = bitmap.scale(THUMBNAIL_WIDTH, thumbnailHeight)
-
-            FileOutputStream(file).use { out ->
-                bitmap.compress(Bitmap.CompressFormat.JPEG, 90, out)
-                // thumbnailBitmap.compress(Bitmap.CompressFormat.JPEG, THUMBNAIL_QUALITY, out)
+            memoryCache.get(key)?.let { return it }
+            val file = withContext(Dispatchers.IO) {
+                getCoverFile(context, libraryId, bookId)
             }
-            Log.d("CoverCacheHelper", "Saved cover for book ID $bookId to cache.")
-        } catch (e: Exception) {
-            Log.e("CoverCacheHelper", "Error saving cover for book ID $bookId", e)
+            val cachedBitmap = withContext(Dispatchers.IO) {
+                if (file.exists() && file.length() > 0L) decodeSampledFile(file) else null
+            }
+            if (cachedBitmap != null) {
+                memoryCache.put(key, cachedBitmap)
+                return cachedBitmap
+            }
+
+            if (isBackground) {
+                waitForForegroundDownloads()
+            } else {
+                foregroundDownloads.incrementAndGet()
+                foregroundDownloadStarted = true
+            }
+            val imageBytes = download()
+            if (imageBytes.isEmpty()) return null
+
+            val bitmap = withContext(Dispatchers.IO) {
+                val decoded = decodeSampledBytes(imageBytes) ?: return@withContext null
+                FileOutputStream(file).use { it.write(imageBytes) }
+                decoded
+            }
+            if (bitmap != null) {
+                memoryCache.put(key, bitmap)
+            }
+            return bitmap
+        } finally {
+            if (foregroundDownloadStarted) foregroundDownloads.decrementAndGet()
+            coverLock.unlock()
         }
     }
 
-    suspend fun getCover(context: Context, libraryId: String, bookId: Long): Bitmap? {
-        val file = getCoverFile(context, libraryId, bookId)
-        return decodeBitmapFromFile(file, "full-res cover for book ID $bookId")
+    private suspend fun waitForForegroundDownloads() {
+        while (foregroundDownloads.get() > 0) {
+            delay(50)
+        }
     }
 
-    private suspend fun decodeBitmapFromFile(file: File, logIdentifier: String): Bitmap? =
-        withContext(Dispatchers.IO) {
-        if (file.exists() && file.length() > 0) {
-            try {
-                // This call is now safely on the IO dispatcher
-                val bitmap = BitmapFactory.decodeFile(file.absolutePath)
-                Log.d("CoverCacheHelper", "Loaded $logIdentifier from cache.")
-                bitmap
-            } catch (e: Exception) {
-                Log.e("CoverCacheHelper", "Error decoding cached $logIdentifier", e)
-                null
-            }
-        } else {
-            null // Not in cache
+    private fun decodeSampledFile(file: File): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+        val options = BitmapFactory.Options().apply {
+            inSampleSize = sampleSize(bounds.outWidth, bounds.outHeight)
         }
+        return BitmapFactory.decodeFile(file.absolutePath, options)
+    }
+
+    private fun decodeSampledBytes(bytes: ByteArray): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+        val options = BitmapFactory.Options().apply {
+            inSampleSize = sampleSize(bounds.outWidth, bounds.outHeight)
+        }
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+    }
+
+    private fun sampleSize(width: Int, height: Int): Int {
+        var sampleSize = 1
+        while (width / (sampleSize * 2) >= TARGET_WIDTH &&
+            height / (sampleSize * 2) >= TARGET_HEIGHT
+        ) {
+            sampleSize *= 2
+        }
+        return sampleSize
     }
 }

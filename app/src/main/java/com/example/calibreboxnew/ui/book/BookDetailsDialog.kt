@@ -1,6 +1,11 @@
 package com.example.calibreboxnew.ui.book
 
+import android.Manifest
 import android.content.ClipData
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import android.content.Context
 import android.content.Intent
 import android.util.Log
@@ -36,7 +41,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import android.content.ActivityNotFoundException
 import android.content.ContentValues
+import android.os.Build
+import android.os.Environment
 import android.provider.MediaStore
+import java.io.File
+import java.io.FileOutputStream
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -49,6 +58,15 @@ fun BookDetailsDialog(
     val scope = rememberCoroutineScope()
     var sendingToKoboFormat by remember { mutableStateOf<String?>(null) }
     val libraryPath = library.dropboxPath
+    var pendingSave by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val storagePermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val action = pendingSave
+        pendingSave = null
+        if (granted) action?.invoke()
+        else Toast.makeText(context, "Storage permission is required to save to Downloads", Toast.LENGTH_LONG).show()
+    }
 
     Dialog(
             onDismissRequest = onDismissRequest,
@@ -160,14 +178,30 @@ fun BookDetailsDialog(
                                         }
                                         val cleanFileName = fileName.substringAfterLast('/')
                                         val mimeType = MimeTypeMap.getSingleton().getMimeTypeFromExtension(format.lowercase()) ?: "*/*"
-                                        saveFileToDownloads(
-                                            context,
-                                            fullPath,
-                                            cleanFileName,
-                                            format,
-                                            library.sharedLinkUrl,
-                                            mimeType
-                                        )
+                                        val save = {
+                                            saveFileToDownloads(
+                                                context,
+                                                fullPath,
+                                                cleanFileName,
+                                                format,
+                                                library.sharedLinkUrl,
+                                                mimeType
+                                            )
+                                        }
+                                        val needsPermission =
+                                            Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
+                                                ContextCompat.checkSelfPermission(
+                                                    context,
+                                                    Manifest.permission.WRITE_EXTERNAL_STORAGE
+                                                ) != PackageManager.PERMISSION_GRANTED
+                                        if (needsPermission) {
+                                            pendingSave = save
+                                            storagePermissionLauncher.launch(
+                                                Manifest.permission.WRITE_EXTERNAL_STORAGE
+                                            )
+                                        } else {
+                                            save()
+                                        }
                                     },
                                     modifier = Modifier.size(36.dp),
                                     label = {},
@@ -333,21 +367,7 @@ private fun saveFileToDownloads(
             val displayName = "${fileName}.${extension.lowercase()}"
             val resolver = context.contentResolver
 
-            val values = ContentValues().apply {
-                put(MediaStore.Downloads.DISPLAY_NAME, displayName)
-                put(MediaStore.Downloads.MIME_TYPE, mimeType)
-                put(MediaStore.Downloads.IS_PENDING, 1)
-            }
-
-            val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-            val uri = resolver.insert(collection, values)
-
-            if (uri == null) {
-                throw Exception("Failed to create download entry")
-            }
-
-            resolver.openOutputStream(uri).use { out ->
-                if (out == null) throw Exception("Could not open output stream for Downloads")
+            suspend fun downloadTo(out: java.io.OutputStream) {
                 if (sharedLinkUrl != null) {
                     DropboxHelper.downloadFileFromSharedLink(context, sharedLinkUrl, dropboxPath, out)
                 } else {
@@ -355,9 +375,34 @@ private fun saveFileToDownloads(
                 }
             }
 
-            // Mark as not pending
-            val done = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
-            resolver.update(uri, done, null, null)
+            val savedToDownloads = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+            if (savedToDownloads) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, displayName)
+                    put(MediaStore.Downloads.MIME_TYPE, mimeType)
+                    put(MediaStore.Downloads.IS_PENDING, 1)
+                }
+                val collection =
+                    MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                val uri = resolver.insert(collection, values)
+                    ?: throw Exception("Failed to create download entry")
+
+                resolver.openOutputStream(uri).use { out ->
+                    if (out == null) throw Exception("Could not open output stream for Downloads")
+                    downloadTo(out)
+                }
+
+                val done = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
+                resolver.update(uri, done, null, null)
+            } else {
+                @Suppress("DEPRECATION")
+                val downloadsDir =
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                if (!downloadsDir.exists() && !downloadsDir.mkdirs()) {
+                    throw Exception("Could not create Downloads directory")
+                }
+                FileOutputStream(File(downloadsDir, displayName)).use { out -> downloadTo(out) }
+            }
 
             withContext(Dispatchers.Main) {
                 Toast.makeText(context, "Saved to Downloads: $displayName", Toast.LENGTH_LONG).show()
