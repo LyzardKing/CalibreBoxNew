@@ -86,11 +86,12 @@ private suspend fun loadLibraryCover(
         "/${calibreLibraryPath.trim('/')}/${book.path}/cover.jpg".replace("//", "/")
     }
     val outputStream = ByteArrayOutputStream()
-    if (sharedLinkUrl != null) {
-        DropboxHelper.downloadFileFromSharedLink(context, sharedLinkUrl, coverPath, outputStream)
-    } else {
-        DropboxHelper.downloadFile(context, coverPath, outputStream)
-    }
+    DropboxHelper.downloadThumbnail(
+        context = context,
+        path = coverPath,
+        outputStream = outputStream,
+        sharedLink = sharedLinkUrl
+    )
     outputStream.toByteArray()
 }
 

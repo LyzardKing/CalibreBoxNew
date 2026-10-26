@@ -73,22 +73,21 @@ class CoverCacheWorker(
                         book.id,
                         isBackground = true
                     ) {
-                        val coverPath =
+                        val coverPath = if (library.sharedLinkUrl != null) {
+                            "${book.path}/cover.jpg"
+                        } else {
                             "/${calibreLibraryPath.trim('/')}/${book.path}/cover.jpg".replace(
                                 "//",
                                 "/"
                             )
-                        val outputStream = ByteArrayOutputStream()
-                        if (library.sharedLinkUrl != null) {
-                            DropboxHelper.downloadFileFromSharedLink(
-                                context,
-                                library.sharedLinkUrl,
-                                "${book.path}/cover.jpg",
-                                outputStream
-                            )
-                        } else {
-                            DropboxHelper.downloadFile(context, coverPath, outputStream)
                         }
+                        val outputStream = ByteArrayOutputStream()
+                        DropboxHelper.downloadThumbnail(
+                            context = context,
+                            path = coverPath,
+                            outputStream = outputStream,
+                            sharedLink = library.sharedLinkUrl
+                        )
                         outputStream.toByteArray()
                     }
                     if (cover != null) {

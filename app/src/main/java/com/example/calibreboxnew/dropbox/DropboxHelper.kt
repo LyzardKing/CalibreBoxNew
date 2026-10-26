@@ -8,6 +8,11 @@ import com.dropbox.core.oauth.DbxCredential
 import com.dropbox.core.v2.DbxClientV2
 import com.dropbox.core.v2.files.FileMetadata
 import com.dropbox.core.v2.files.ListFolderResult
+import com.dropbox.core.v2.files.PathOrLink
+import com.dropbox.core.v2.files.SharedLinkFileInfo
+import com.dropbox.core.v2.files.ThumbnailFormat
+import com.dropbox.core.v2.files.ThumbnailMode
+import com.dropbox.core.v2.files.ThumbnailSize
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.OutputStream
@@ -149,6 +154,41 @@ object DropboxHelper {
                 Log.w("DropboxHelper", "downloadFile failed for $path", e)
                 // With refresh tokens, most auth errors should be handled automatically.
                 // Only clear credential if it's a permanent auth failure.
+                if (e.message?.contains("invalid_grant", ignoreCase = true) == true) {
+                    Log.e("DropboxHelper", "Refresh token is invalid, clearing credential")
+                    clearCredential(context)
+                }
+                null
+            }
+        }
+    }
+
+    suspend fun downloadThumbnail(
+        context: Context,
+        path: String,
+        outputStream: OutputStream,
+        sharedLink: String? = null
+    ): com.dropbox.core.v2.files.PreviewResult? {
+        return withContext(Dispatchers.IO) {
+            try {
+                val resource = if (sharedLink != null) {
+                    PathOrLink.link(
+                        SharedLinkFileInfo.newBuilder(sharedLink)
+                            .withPath("/${path.trimStart('/')}")
+                            .build()
+                    )
+                } else {
+                    PathOrLink.path(path)
+                }
+                client?.files()
+                    ?.getThumbnailV2Builder(resource)
+                    ?.withFormat(ThumbnailFormat.JPEG)
+                    ?.withSize(ThumbnailSize.W480H320)
+                    ?.withMode(ThumbnailMode.BESTFIT)
+                    ?.start()
+                    ?.download(outputStream)
+            } catch (e: Exception) {
+                Log.w("DropboxHelper", "downloadThumbnail failed for $path", e)
                 if (e.message?.contains("invalid_grant", ignoreCase = true) == true) {
                     Log.e("DropboxHelper", "Refresh token is invalid, clearing credential")
                     clearCredential(context)
