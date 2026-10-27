@@ -7,7 +7,7 @@ BUILD_TYPE = assembleDebug
 APK_PATH = app/build/outputs/apk/debug/app-debug.apk
 OUTPUT_NAME = unsigned-app.apk
 
-.PHONY: all help clean build copy-apk
+.PHONY: all help clean build copy-apk bump
 
 # Default target
 all: build copy-apk
@@ -51,6 +51,10 @@ run: install
 	@echo "Launching $(PACKAGE_NAME)..."
 	$(ADB) shell am start -n $(PACKAGE_NAME)/$(MAIN_ACTIVITY)
 	@echo "Launch successful."
+
+bump:
+	@echo "Bump version and upload..."
+	bash ./bump ${version}
 
 ## logcat: View real-time logs from the app
 logcat:
