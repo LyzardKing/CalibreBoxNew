@@ -33,7 +33,7 @@ android {
         applicationId = "com.example.calibreboxnew"
         minSdk = 26
         targetSdk = 36
-        versionCode = 10302
+        versionCode = 10303
         versionName = "1.3.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
