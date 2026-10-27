@@ -43,9 +43,11 @@ import android.content.ActivityNotFoundException
 import android.content.ContentValues
 import android.os.Build
 import android.os.Environment
+import android.provider.DocumentsContract
 import android.provider.MediaStore
 import java.io.File
 import java.io.FileOutputStream
+import com.example.calibreboxnew.ui.settings.DownloadFolderSettings
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -189,7 +191,8 @@ fun BookDetailsDialog(
                                             )
                                         }
                                         val needsPermission =
-                                            Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
+                                            DownloadFolderSettings.getTreeUri(context) == null &&
+                                                Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
                                                 ContextCompat.checkSelfPermission(
                                                     context,
                                                     Manifest.permission.WRITE_EXTERNAL_STORAGE
@@ -375,8 +378,30 @@ private fun saveFileToDownloads(
                 }
             }
 
-            val savedToDownloads = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
-            if (savedToDownloads) {
+            val downloadFolderUri = DownloadFolderSettings.getTreeUri(context)
+            if (downloadFolderUri != null) {
+                val documentId = DocumentsContract.getTreeDocumentId(downloadFolderUri)
+                val parentUri = DocumentsContract.buildDocumentUriUsingTree(
+                    downloadFolderUri,
+                    documentId
+                )
+                val fileUri = DocumentsContract.createDocument(
+                    resolver,
+                    parentUri,
+                    mimeType,
+                    displayName
+                ) ?: throw Exception("Could not create file in the selected download folder")
+
+                try {
+                    resolver.openOutputStream(fileUri).use { out ->
+                        if (out == null) throw Exception("Could not open file in selected folder")
+                        downloadTo(out)
+                    }
+                } catch (e: Exception) {
+                    resolver.delete(fileUri, null, null)
+                    throw e
+                }
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val values = ContentValues().apply {
                     put(MediaStore.Downloads.DISPLAY_NAME, displayName)
                     put(MediaStore.Downloads.MIME_TYPE, mimeType)
@@ -405,7 +430,12 @@ private fun saveFileToDownloads(
             }
 
             withContext(Dispatchers.Main) {
-                Toast.makeText(context, "Saved to Downloads: $displayName", Toast.LENGTH_LONG).show()
+                val destination = if (downloadFolderUri == null) "Downloads" else "selected folder"
+                Toast.makeText(
+                    context,
+                    "Saved to $destination: $displayName",
+                    Toast.LENGTH_LONG
+                ).show()
             }
         } catch (e: Exception) {
             Log.e("BookDetails", "Failed to save to Downloads: ${e.message}", e)

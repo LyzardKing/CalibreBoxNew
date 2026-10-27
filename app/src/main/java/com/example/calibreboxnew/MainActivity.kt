@@ -10,6 +10,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.activity.compose.setContent
+import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
@@ -24,6 +25,7 @@ import androidx.compose.material.icons.automirrored.filled.LibraryBooks
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.Book
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.*
@@ -55,6 +57,10 @@ import com.example.calibreboxnew.ui.book.BookDetailsDialog
 import com.example.calibreboxnew.ui.browser.FileBrowser
 import com.example.calibreboxnew.ui.library.LibraryManagementSheet
 import com.example.calibreboxnew.ui.SearchBar
+import com.example.calibreboxnew.ui.SettingsScreen
+import com.example.calibreboxnew.ui.settings.ThemeMode
+import com.example.calibreboxnew.ui.settings.ThemeSettings
+import androidx.compose.foundation.isSystemInDarkTheme
 import com.example.calibreboxnew.ui.theme.CalibreBoxNewTheme
 import com.example.calibreboxnew.utils.normalizeForSearch
 import kotlinx.coroutines.Dispatchers
@@ -98,13 +104,34 @@ private suspend fun loadLibraryCover(
 class MainActivity : ComponentActivity() {
 
     private var resumeCounter by mutableIntStateOf(0)
+    private var themeMode by mutableStateOf(ThemeMode.SYSTEM)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        themeMode = ThemeSettings.getMode(this)
         enableEdgeToEdge()
         scheduleCacheCleanup()
         setContent {
-            CalibreBoxNewTheme {
+            val systemDark = isSystemInDarkTheme()
+            val darkTheme = when (themeMode) {
+                ThemeMode.SYSTEM -> systemDark
+                ThemeMode.LIGHT -> false
+                ThemeMode.DARK -> true
+            }
+            DisposableEffect(darkTheme) {
+                enableEdgeToEdge(
+                    statusBarStyle = SystemBarStyle.auto(
+                        android.graphics.Color.TRANSPARENT,
+                        android.graphics.Color.TRANSPARENT
+                    ) { darkTheme },
+                    navigationBarStyle = SystemBarStyle.auto(
+                        android.graphics.Color.TRANSPARENT,
+                        android.graphics.Color.TRANSPARENT
+                    ) { darkTheme }
+                )
+                onDispose {}
+            }
+            CalibreBoxNewTheme(darkTheme = darkTheme) {
                 MainScreen()
             }
         }
@@ -181,6 +208,7 @@ class MainActivity : ComponentActivity() {
         // Dialog states
         var showAddLibraryDialog by remember { mutableStateOf(false) }
         var showLibraryManagement by remember { mutableStateOf(false) }
+        var showSettings by remember { mutableStateOf(false) }
 
         var isRefreshing by remember { mutableStateOf(false) }
         var libraryError by remember { mutableStateOf<String?>(null) }
@@ -310,6 +338,7 @@ class MainActivity : ComponentActivity() {
                                     } else null,
                                     onClick = {
                                         currentLibrary = library
+                                        showSettings = false
                                         SettingsHelper.setCurrentLibraryId(context, library.id)
                                         scope.launch { drawerState.close() }
                                     }
@@ -404,22 +433,6 @@ class MainActivity : ComponentActivity() {
 
                         // Push remaining content to bottom
                         Spacer(modifier = Modifier.weight(1f))
-
-                        // Add Library Button
-                        FilledTonalButton(
-                            onClick = { showAddLibraryDialog = true },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 4.dp)
-                        ) {
-                            Icon(
-                                Icons.Default.Book,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text("Add Library")
-                        }
                         
                         // Manage Libraries Button
                         if (libraries.isNotEmpty()) {
@@ -442,6 +455,16 @@ class MainActivity : ComponentActivity() {
                             }
                         }
 
+                        NavigationDrawerItem(
+                            label = { Text("Settings") },
+                            selected = showSettings,
+                            icon = { Icon(Icons.Default.Settings, contentDescription = null) },
+                            onClick = {
+                                showSettings = true
+                                scope.launch { drawerState.close() }
+                            }
+                        )
+
                         Spacer(Modifier.height(8.dp))
 
                         // Logout Button
@@ -454,6 +477,7 @@ class MainActivity : ComponentActivity() {
                                     isLoggedIn = false
                                     libraries = emptyList()
                                     currentLibrary = null
+                                    showSettings = false
                                     resumeCounter++ // Trigger UI refresh
                                 }
                                 scope.launch { drawerState.close() }
@@ -495,7 +519,13 @@ class MainActivity : ComponentActivity() {
                 topBar = {
                     if (isLoggedIn) {
                         CenterAlignedTopAppBar(
-                            title = { SearchBar(query = searchQuery, onQueryChange = { searchQuery = it }) },
+                            title = {
+                                if (showSettings) {
+                                    Text("Settings")
+                                } else {
+                                    SearchBar(query = searchQuery, onQueryChange = { searchQuery = it })
+                                }
+                            },
                             navigationIcon = {
                                 IconButton(onClick = { scope.launch { drawerState.open() } }) {
                                     Icon(Icons.Default.Menu, contentDescription = "Menu")
@@ -520,50 +550,64 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             ) { innerPadding ->
-                Column(
-                    modifier = Modifier
-                        .padding(innerPadding)
-                        .fillMaxSize(),
-                    verticalArrangement = Arrangement.Center,
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    if (isLoggedIn) {
-                        if (currentPath == null) {
-                            FileBrowser(onFolderSelected = { path ->
-                                // Create a default library from the selected path
-                                val newLibrary = Library(
-                                    id = java.util.UUID.randomUUID().toString(),
-                                    name = "My Library",
-                                    dropboxPath = path,
-                                    isDefault = true
-                                )
-                                SettingsHelper.addLibrary(context, newLibrary)
-                                SettingsHelper.setCurrentLibraryId(context, newLibrary.id)
-                                // Refresh the library list
-                                libraries = SettingsHelper.getLibraries(context)
-                                currentLibrary = SettingsHelper.getCurrentLibrary(context)
-                            })
-                        } else {
-                            if (allBooks.isEmpty() && !isRefreshing) {
-                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                    CircularProgressIndicator()
-                                }
+                if (isLoggedIn && showSettings) {
+                    SettingsScreen(
+                        themeMode = themeMode,
+                        onThemeModeChange = {
+                            themeMode = it
+                            ThemeSettings.setMode(this@MainActivity, it)
+                        },
+                        modifier = Modifier
+                            .padding(innerPadding)
+                            .fillMaxSize()
+                    )
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .padding(innerPadding)
+                            .fillMaxSize(),
+                        verticalArrangement = Arrangement.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        if (isLoggedIn) {
+                            if (currentPath == null) {
+                                FileBrowser(onFolderSelected = { path ->
+                                    // Create a default library from the selected path
+                                    val newLibrary = Library(
+                                        id = java.util.UUID.randomUUID().toString(),
+                                        name = "My Library",
+                                        dropboxPath = path,
+                                        isDefault = true
+                                    )
+                                    SettingsHelper.addLibrary(context, newLibrary)
+                                    SettingsHelper.setCurrentLibraryId(context, newLibrary.id)
+                                    // Refresh the library list
+                                    libraries = SettingsHelper.getLibraries(context)
+                                    currentLibrary = SettingsHelper.getCurrentLibrary(context)
+                                    showSettings = false
+                                })
                             } else {
-                                BookGridScreen(
-                                    books = filteredBooks,
-                                    calibreLibraryPath = currentPath,
-                                    currentLibrary = currentLibrary,
-                                    isRefreshing = isRefreshing,
-                                    onRefresh = { 
-                                        isRefreshing = true
-                                        refreshTrigger++
+                                if (allBooks.isEmpty() && !isRefreshing) {
+                                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                        CircularProgressIndicator()
                                     }
-                                )
+                                } else {
+                                    BookGridScreen(
+                                        books = filteredBooks,
+                                        calibreLibraryPath = currentPath,
+                                        currentLibrary = currentLibrary,
+                                        isRefreshing = isRefreshing,
+                                        onRefresh = {
+                                            isRefreshing = true
+                                            refreshTrigger++
+                                        }
+                                    )
+                                }
                             }
-                        }
-                    } else {
-                        Button(onClick = { loginToDropbox() }) {
-                            Text("Login to Dropbox")
+                        } else {
+                            Button(onClick = { loginToDropbox() }) {
+                                Text("Login to Dropbox")
+                            }
                         }
                     }
                 }

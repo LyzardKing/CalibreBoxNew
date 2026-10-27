@@ -3,8 +3,8 @@ PACKAGE_NAME = com.example.calibreboxnew
 MAIN_ACTIVITY = com.example.calibreboxnew.MainActivity
 ADB = adb
 GRADLEW = ./gradlew
-BUILD_TYPE = assembleRelease
-APK_PATH = app/build/outputs/apk/release/app-release.apk
+BUILD_TYPE = assembleDebug
+APK_PATH = app/build/outputs/apk/debug/app-debug.apk
 OUTPUT_NAME = unsigned-app.apk
 
 .PHONY: all help clean build copy-apk
@@ -25,6 +25,7 @@ clean:
 	$(GRADLEW) clean
 
 ## build: Compile the app and generate the debug APK (unsigned)
+## Note: This will generate a debug APK, not a release APK.
 build:
 	@echo "Building APK..."
 	rm -f $(OUTPUT_NAME)
@@ -41,7 +42,7 @@ lint:
 	$(GRADLEW) lint
 
 ## install: Install the generated APK to a connected device
-install: build copy-apk
+install: copy-apk
 	@echo "Installing APK..."
 	$(ADB) install -r $(OUTPUT_NAME)
 
