@@ -12,6 +12,9 @@ import com.example.calibreboxnew.db.DatabaseHelper
 import com.example.calibreboxnew.dropbox.DropboxHelper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 
@@ -58,59 +61,57 @@ class CoverCacheWorker(
                 return@withContext Result.success()
             }
 
-            var coversReady = 0
-            var coversUnavailable = 0
-
-            for (book in books) {
-                if (book.has_cover != true) {
-                    coversUnavailable++
-                    continue
-                }
-                try {
-                    val cover = CoverCacheHelper.getOrLoadCover(
-                        context,
-                        libraryId,
-                        book.id,
-                        isBackground = true
-                    ) {
-                        val coverPath = if (library.sharedLinkUrl != null) {
-                            "${book.path}/cover.jpg"
-                        } else {
-                            "/${calibreLibraryPath.trim('/')}/${book.path}/cover.jpg".replace(
-                                "//",
-                                "/"
-                            )
+            val booksWithCovers = books.filter { it.has_cover == true }
+            val coversReady = booksWithCovers.chunked(MAX_PARALLEL_DOWNLOADS).sumOf { batch ->
+                coroutineScope {
+                    batch.map { book ->
+                        async {
+                            cacheCover(libraryId, calibreLibraryPath, library.sharedLinkUrl, book)
                         }
-                        val outputStream = ByteArrayOutputStream()
-                        DropboxHelper.downloadThumbnail(
-                            context = context,
-                            path = coverPath,
-                            outputStream = outputStream,
-                            sharedLink = library.sharedLinkUrl
-                        )
-                        outputStream.toByteArray()
-                    }
-                    if (cover != null) {
-                        coversReady++
-                    } else {
-                        coversUnavailable++
-                    }
-                } catch (e: Exception) {
-                    if (e is CancellationException) throw e
-                    Log.e(
-                        "CoverCacheWorker",
-                        "Failed to cache cover for book '${book.title}' (ID: ${book.id})",
-                        e
-                    )
-                    coversUnavailable++
+                    }.awaitAll().count { it }
                 }
             }
-
-            Log.d(
-                "CoverCacheWorker",
-                "Background caching finished. Covers ready: $coversReady, unavailable: $coversUnavailable"
-            )
+            Log.d("CoverCacheWorker", "Background caching finished. Covers ready: $coversReady/${booksWithCovers.size}")
             return@withContext Result.success()
         }
+    }
+
+    private suspend fun cacheCover(
+        libraryId: String,
+        libraryPath: String,
+        sharedLinkUrl: String?,
+        book: com.example.calibreboxnew.db.GetAllBookDetails
+    ): Boolean {
+        return try {
+            val cover = CoverCacheHelper.getOrLoadCover(
+                context = context,
+                libraryId = libraryId,
+                bookId = book.id,
+                isBackground = true
+            ) {
+                val coverPath = if (sharedLinkUrl != null) {
+                    "${book.path}/cover.jpg"
+                } else {
+                    "/${libraryPath.trim('/')}/${book.path}/cover.jpg".replace("//", "/")
+                }
+                val outputStream = ByteArrayOutputStream()
+                DropboxHelper.downloadThumbnail(
+                    context = context,
+                    path = coverPath,
+                    outputStream = outputStream,
+                    sharedLink = sharedLinkUrl
+                )
+                outputStream.toByteArray()
+            }
+            cover != null
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            Log.e("CoverCacheWorker", "Failed to cache cover for '${book.title}' (ID: ${book.id})", e)
+            false
+        }
+    }
+
+    private companion object {
+        const val MAX_PARALLEL_DOWNLOADS = 4
     }
 }

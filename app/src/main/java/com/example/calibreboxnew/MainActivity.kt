@@ -133,6 +133,30 @@ private fun calibreLanguages(codes: String?): List<String> =
         .flatMap { listOf(it, calibreLanguageName(it)) }
         .distinct()
 
+private fun sortAndFilterBooks(
+    books: List<GetAllBookDetails>,
+    sortOrder: SortOrder,
+    searchQuery: String
+): List<GetAllBookDetails> {
+    val sorted = when (sortOrder) {
+        SortOrder.TITLE -> books.sortedBy { it.title.normalizeForSearch() }
+        SortOrder.AUTHOR -> books.sortedWith(
+            compareBy(nullsLast()) { it.authors?.normalizeForSearch() }
+        )
+        SortOrder.RECENTLY_ADDED -> books.sortedByDescending { it.id }
+    }
+    return sorted.filter { book ->
+        matchesBookSearch(
+            query = searchQuery,
+            title = book.title,
+            authors = book.authors.orEmpty(),
+            description = book.comment,
+            languages = calibreLanguages(book.languages),
+            formats = calibreFormats(book.formatsAndFiles)
+        )
+    }
+}
+
 private fun OpdsBook.searchLanguages(): List<String> =
     metadata.entries
         .filter { it.key.contains("language", ignoreCase = true) }
@@ -302,7 +326,9 @@ class MainActivity : ComponentActivity() {
                         isRefreshing = false
                     }
                     DatabaseHelper.init(context, currentPath, sharedLinkUrl = currentLibrary?.sharedLinkUrl, libraryId = currentLibrary?.id ?: "default")
-                    val books = DatabaseHelper.getBooks()
+                    val books = withContext(Dispatchers.IO) {
+                        DatabaseHelper.getBooks()
+                    }
                     allBooks = books
                     if (books.isNotEmpty()) {
                         currentLibrary?.let { library ->
@@ -368,24 +394,14 @@ class MainActivity : ComponentActivity() {
 
         var sortOrder by remember { mutableStateOf(SortOrder.RECENTLY_ADDED) }
 
-        val sortedBooks = remember(sortOrder, allBooks) {
-            when (sortOrder) {
-                SortOrder.TITLE -> allBooks.sortedBy { it.title.normalizeForSearch() }
-                SortOrder.AUTHOR -> allBooks.sortedWith(compareBy(nullsLast()) { it.authors?.normalizeForSearch() })
-                SortOrder.RECENTLY_ADDED -> allBooks.sortedByDescending { it.id }
-            }
-        }
-
-        val filteredBooks = remember(searchQuery, sortedBooks) {
-            sortedBooks.filter { book ->
-                matchesBookSearch(
-                    query = searchQuery,
-                    title = book.title,
-                    authors = book.authors.orEmpty(),
-                    description = book.comment,
-                    languages = calibreLanguages(book.languages),
-                    formats = calibreFormats(book.formatsAndFiles)
-                )
+        val filteredBooks by produceState(
+            initialValue = emptyList<GetAllBookDetails>(),
+            sortOrder,
+            allBooks,
+            searchQuery
+        ) {
+            value = withContext(Dispatchers.Default) {
+                sortAndFilterBooks(allBooks, sortOrder, searchQuery)
             }
         }
 
