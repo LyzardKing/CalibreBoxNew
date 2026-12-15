@@ -39,6 +39,7 @@ class DropboxFileProvider : ContentProvider() {
         ): Uri {
             return "content://$authority$AUTHORITY_SUFFIX".toUri()
                 .buildUpon()
+                .appendPath("$fileName.${format.lowercase()}")
                 .appendQueryParameter("path", dropboxPath)
                 .appendQueryParameter("fileName", fileName)
                 .appendQueryParameter("format", format)

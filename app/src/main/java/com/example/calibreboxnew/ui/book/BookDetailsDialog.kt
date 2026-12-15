@@ -458,7 +458,12 @@ private fun sendFile(
         val shareIntent = Intent(Intent.ACTION_SEND).apply {
             type = mimeType
             putExtra(Intent.EXTRA_STREAM, contentUri)
-            clipData = ClipData.newRawUri("", contentUri)
+            putExtra(Intent.EXTRA_TITLE, "$fileName.${format.lowercase()}")
+            clipData = ClipData.newUri(
+                context.contentResolver,
+                "$fileName.${format.lowercase()}",
+                contentUri
+            )
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
 
