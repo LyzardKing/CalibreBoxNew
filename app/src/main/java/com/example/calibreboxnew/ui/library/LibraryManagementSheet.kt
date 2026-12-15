@@ -14,6 +14,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.calibreboxnew.SettingsHelper
 import com.example.calibreboxnew.model.Library
+import com.example.calibreboxnew.model.LibrarySourceType
 import com.example.calibreboxnew.utils.DropboxUrlParser
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -182,7 +183,11 @@ fun LibraryItem(
                 }
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    library.dropboxPath,
+                    if (library.sourceType == LibrarySourceType.OPDS) {
+                        "OPDS · ${library.opdsUrl.orEmpty()}"
+                    } else {
+                        "Dropbox · ${library.dropboxPath}"
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -217,7 +222,9 @@ fun EditLibraryDialog(
     onLibraryUpdated: (Library) -> Unit
 ) {
     var libraryName by remember { mutableStateOf(library.name) }
-    var libraryPath by remember { mutableStateOf(library.dropboxPath) }
+    var libraryLocation by remember {
+        mutableStateOf(library.opdsUrl ?: library.dropboxPath)
+    }
     var isDefault by remember { mutableStateOf(library.isDefault) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
@@ -239,12 +246,20 @@ fun EditLibraryDialog(
                 Spacer(Modifier.height(8.dp))
                 
                 OutlinedTextField(
-                    value = libraryPath,
+                    value = libraryLocation,
                     onValueChange = { 
-                        libraryPath = it
+                        libraryLocation = it
                         errorMessage = null
                     },
-                    label = { Text("Dropbox Path") },
+                    label = {
+                        Text(
+                            if (library.sourceType == LibrarySourceType.OPDS) {
+                                "OPDS Catalog URL"
+                            } else {
+                                "Dropbox Path"
+                            }
+                        )
+                    },
                     modifier = Modifier.fillMaxWidth()
                 )
                 
@@ -276,23 +291,44 @@ fun EditLibraryDialog(
             TextButton(
                 onClick = {
                     val trimmedName = libraryName.trim()
-                    val trimmedPath = libraryPath.trim()
+                    val trimmedLocation = libraryLocation.trim()
                     
                     if (trimmedName.isEmpty()) {
                         errorMessage = "Please enter a library name"
                         return@TextButton
                     }
-                    
-                    if (trimmedPath.isEmpty() || !DropboxUrlParser.isValidPath(trimmedPath)) {
-                        errorMessage = "Please enter a valid path starting with /"
-                        return@TextButton
+
+                    val updatedLibrary = when (library.sourceType) {
+                        LibrarySourceType.DROPBOX -> {
+                            if (trimmedLocation.isEmpty() ||
+                                !DropboxUrlParser.isValidPath(trimmedLocation)
+                            ) {
+                                errorMessage = "Please enter a valid path starting with /"
+                                return@TextButton
+                            }
+                            library.copy(
+                                name = trimmedName,
+                                dropboxPath = trimmedLocation,
+                                isDefault = isDefault
+                            )
+                        }
+                        LibrarySourceType.OPDS -> {
+                            val uri = runCatching { java.net.URI(trimmedLocation) }.getOrNull()
+                            if (uri == null ||
+                                uri.scheme !in setOf("http", "https") ||
+                                uri.host.isNullOrBlank()
+                            ) {
+                                errorMessage =
+                                    "Please enter a valid OPDS URL starting with http:// or https://"
+                                return@TextButton
+                            }
+                            library.copy(
+                                name = trimmedName,
+                                opdsUrl = uri.toASCIIString(),
+                                isDefault = isDefault
+                            )
+                        }
                     }
-                    
-                    val updatedLibrary = library.copy(
-                        name = trimmedName,
-                        dropboxPath = trimmedPath,
-                        isDefault = isDefault
-                    )
                     
                     onLibraryUpdated(updatedLibrary)
                 }

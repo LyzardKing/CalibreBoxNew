@@ -39,7 +39,7 @@ object DatabaseHelper {
                     val remoteMeta = DropboxHelper.getFileMetadata(cleanPath)
                     if (remoteMeta != null) {
                         val remoteSize = remoteMeta.size
-                        val remoteTime = remoteMeta.serverModified.time ?: 0L
+                        val remoteTime = remoteMeta.serverModified.time
                         val localSize = dbFile.length()
                         val localTime = if (dbFile.exists()) dbFile.lastModified() else 0L
 

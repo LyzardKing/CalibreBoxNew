@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.os.Bundle
 import android.util.Log
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.lifecycle.lifecycleScope
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -17,6 +18,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material.icons.Icons
@@ -24,6 +26,7 @@ import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.automirrored.filled.LibraryBooks
 import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.Book
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
@@ -51,9 +54,14 @@ import com.example.calibreboxnew.db.DatabaseHelper
 import com.example.calibreboxnew.db.GetAllBookDetails
 import com.example.calibreboxnew.dropbox.DropboxHelper
 import com.example.calibreboxnew.model.Library
+import com.example.calibreboxnew.model.LibrarySourceType
 import com.example.calibreboxnew.model.SortOrder
+import com.example.calibreboxnew.opds.OpdsBook
+import com.example.calibreboxnew.opds.OpdsCatalogRepository
 import com.example.calibreboxnew.ui.library.AddLibraryDialog
-import com.example.calibreboxnew.ui.book.BookDetailsDialog
+import com.example.calibreboxnew.ui.book.BookDetailsPage
+import com.example.calibreboxnew.ui.book.OpdsBookDetailsPage
+import com.example.calibreboxnew.ui.library.OpdsBookGridScreen
 import com.example.calibreboxnew.ui.browser.FileBrowser
 import com.example.calibreboxnew.ui.library.LibraryManagementSheet
 import com.example.calibreboxnew.ui.SearchBar
@@ -63,10 +71,14 @@ import com.example.calibreboxnew.ui.settings.ThemeSettings
 import androidx.compose.foundation.isSystemInDarkTheme
 import com.example.calibreboxnew.ui.theme.CalibreBoxNewTheme
 import com.example.calibreboxnew.utils.normalizeForSearch
+import com.example.calibreboxnew.utils.matchesBookSearch
+import com.example.calibreboxnew.utils.mergeBookSearchFilter
+import com.example.calibreboxnew.utils.removeBookSearchFilter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.runtime.snapshotFlow
@@ -100,6 +112,39 @@ private suspend fun loadLibraryCover(
     )
     outputStream.toByteArray()
 }
+
+private fun calibreLanguageName(code: String): String {
+    val displayName = java.util.Locale.forLanguageTag(code)
+        .getDisplayLanguage(java.util.Locale.ENGLISH)
+    return displayName.takeIf { it.isNotBlank() && !it.equals(code, ignoreCase = true) } ?: code
+}
+
+private fun calibreFormats(formatsAndFiles: String?): List<String> =
+    formatsAndFiles.orEmpty()
+        .split("|||SEP|||")
+        .mapNotNull { it.substringBefore(':').takeIf(String::isNotBlank) }
+
+private fun calibreLanguages(codes: String?): List<String> =
+    codes.orEmpty()
+        .split(',')
+        .map(String::trim)
+        .filter(String::isNotEmpty)
+        .flatMap { listOf(it, calibreLanguageName(it)) }
+        .distinct()
+
+private fun OpdsBook.searchLanguages(): List<String> =
+    metadata.entries
+        .filter { it.key.contains("language", ignoreCase = true) }
+        .flatMap { it.value }
+        .flatMap { listOf(it, calibreLanguageName(it)) }
+
+private fun OpdsBook.searchFormats(): List<String> =
+    acquisitions.flatMap { link ->
+        val mime = link.type?.substringBefore(';')?.substringAfterLast('/')?.takeIf(String::isNotBlank)
+        val extension = link.href.substringBefore('?').substringAfterLast('/').substringAfterLast('.')
+            .takeIf { it.matches(Regex("[A-Za-z0-9]{1,8}")) }
+        listOfNotNull(link.title, mime, extension)
+    }.distinct()
 
 class MainActivity : ComponentActivity() {
 
@@ -170,18 +215,16 @@ class MainActivity : ComponentActivity() {
 
     private fun logout(context: Context, onLogoutComplete: () -> Unit) {
         DropboxHelper.logout(context)
-        // Clear all libraries
-        SettingsHelper.getLibraries(context).forEach { library ->
+        val dropboxLibraries = SettingsHelper.getLibraries(context)
+            .filter { it.sourceType == LibrarySourceType.DROPBOX }
+        dropboxLibraries.forEach { library ->
             SettingsHelper.removeLibrary(context, library.id)
         }
         lifecycleScope.launch {
             withContext(Dispatchers.IO) {
-                DatabaseHelper.clearDatabase(context, libraryId = null) // Clear all
-                // Clear all library caches
-                try {
-                    CoverCacheHelper.clearCache(context, libraryId = null) // Clear all
-                } catch (e: Exception) {
-                    Log.e("MainActivity", "Failed to clear cover cache", e)
+                dropboxLibraries.forEach { library ->
+                    DatabaseHelper.clearDatabase(context, libraryId = library.id)
+                    CoverCacheHelper.clearCache(context, libraryId = library.id)
                 }
             }
             onLogoutComplete()
@@ -203,24 +246,53 @@ class MainActivity : ComponentActivity() {
         
         // Derive path directly from currentLibrary
         val calibreLibraryPath = currentLibrary?.dropboxPath
+            ?.takeIf { currentLibrary?.sourceType == LibrarySourceType.DROPBOX }
         val currentPath = calibreLibraryPath
         
         // Dialog states
         var showAddLibraryDialog by remember { mutableStateOf(false) }
         var showLibraryManagement by remember { mutableStateOf(false) }
         var showSettings by remember { mutableStateOf(false) }
+        var selectedDropboxBook by remember { mutableStateOf<GetAllBookDetails?>(null) }
+        var selectedOpdsBook by remember { mutableStateOf<OpdsBook?>(null) }
+        val dropboxGridState = remember(currentLibrary?.id) { LazyGridState() }
+        val opdsGridState = remember(currentLibrary?.id) { LazyGridState() }
+        val showingBookDetails = selectedDropboxBook != null || selectedOpdsBook != null
+
+        fun navigateBackFromBook() {
+            selectedDropboxBook = null
+            selectedOpdsBook = null
+        }
+
+        BackHandler(enabled = showingBookDetails, onBack = ::navigateBackFromBook)
+
+        LaunchedEffect(currentLibrary?.id) {
+            navigateBackFromBook()
+        }
 
         var isRefreshing by remember { mutableStateOf(false) }
         var libraryError by remember { mutableStateOf<String?>(null) }
         var allBooks by remember { mutableStateOf<List<GetAllBookDetails>>(emptyList()) }
+        var opdsBooks by remember { mutableStateOf<List<OpdsBook>>(emptyList()) }
+        var opdsCanLoadMore by remember { mutableStateOf(false) }
+        var opdsLoadingMore by remember { mutableStateOf(false) }
+        var opdsLocalSearchOnly by remember { mutableStateOf(false) }
         var refreshTrigger by remember { mutableIntStateOf(0) }
+        var searchQuery by remember { mutableStateOf("") }
+        val opdsRepository = remember(currentLibrary?.id) {
+            currentLibrary?.let { OpdsCatalogRepository(context, it.id) }
+        }
+
+        DisposableEffect(opdsRepository) {
+            onDispose { opdsRepository?.close() }
+        }
         
         // Load books when library changes or refresh is triggered
         LaunchedEffect(currentLibrary?.id, currentPath, refreshTrigger) {
             // Clear books immediately when library changes
             allBooks = emptyList()
             
-            if (currentPath != null) {
+            if (currentLibrary?.sourceType == LibrarySourceType.DROPBOX && currentPath != null) {
                 try {
                     libraryError = null
                     if (isRefreshing) {
@@ -247,10 +319,47 @@ class MainActivity : ComponentActivity() {
                 }
             } else {
                 allBooks = emptyList()
+                if (currentLibrary?.sourceType != LibrarySourceType.OPDS) {
+                    libraryError = null
+                    isRefreshing = false
+                }
             }
         }
 
-        var searchQuery by remember { mutableStateOf("") }
+        LaunchedEffect(opdsRepository, currentLibrary?.opdsUrl, refreshTrigger, searchQuery) {
+            val library = currentLibrary
+            if (library?.sourceType != LibrarySourceType.OPDS) {
+                opdsBooks = emptyList()
+                opdsCanLoadMore = false
+                return@LaunchedEffect
+            }
+
+            val catalogUrl = library.opdsUrl
+            if (catalogUrl.isNullOrBlank()) {
+                opdsBooks = emptyList()
+                libraryError = "OPDS catalog URL is missing"
+                isRefreshing = false
+                return@LaunchedEffect
+            }
+
+            val repository = opdsRepository ?: return@LaunchedEffect
+            isRefreshing = true
+            opdsBooks = emptyList()
+            opdsCanLoadMore = false
+            opdsLoadingMore = false
+            libraryError = null
+            try {
+                delay(300)
+                val result = repository.startBrowse(catalogUrl, searchQuery)
+                opdsBooks = result.books
+                opdsCanLoadMore = result.hasMore
+                opdsLocalSearchOnly = result.localSearchOnly
+                libraryError = result.errorMessage
+            } finally {
+                isRefreshing = false
+            }
+        }
+
         var sortOrder by remember { mutableStateOf(SortOrder.RECENTLY_ADDED) }
 
         val sortedBooks = remember(sortOrder, allBooks) {
@@ -262,14 +371,39 @@ class MainActivity : ComponentActivity() {
         }
 
         val filteredBooks = remember(searchQuery, sortedBooks) {
-            if (searchQuery.isBlank()) {
-                sortedBooks
-            } else {
-                val normalizedQuery = searchQuery.normalizeForSearch()
-                sortedBooks.filter { book ->
-                    book.title.normalizeForSearch().contains(normalizedQuery) ||
-                            book.authors?.normalizeForSearch()?.contains(normalizedQuery) == true
+            sortedBooks.filter { book ->
+                matchesBookSearch(
+                    query = searchQuery,
+                    title = book.title,
+                    authors = book.authors.orEmpty(),
+                    description = book.comment,
+                    languages = calibreLanguages(book.languages),
+                    formats = calibreFormats(book.formatsAndFiles)
+                )
+            }
+        }
+
+        val sortedOpdsBooks = remember(sortOrder, opdsBooks) {
+            when (sortOrder) {
+                SortOrder.TITLE -> opdsBooks.sortedBy { it.title.normalizeForSearch() }
+                SortOrder.AUTHOR -> opdsBooks.sortedBy {
+                    it.authors.firstOrNull()?.normalizeForSearch().orEmpty()
                 }
+                SortOrder.RECENTLY_ADDED -> opdsBooks
+            }
+        }
+
+        val filteredOpdsBooks = remember(searchQuery, sortedOpdsBooks, opdsLocalSearchOnly) {
+            if (!opdsLocalSearchOnly) sortedOpdsBooks
+            else sortedOpdsBooks.filter { book ->
+                matchesBookSearch(
+                    query = searchQuery,
+                    title = book.title,
+                    authors = book.authors.joinToString(" "),
+                    description = book.description,
+                    languages = book.searchLanguages(),
+                    formats = book.searchFormats()
+                )
             }
         }
 
@@ -277,7 +411,7 @@ class MainActivity : ComponentActivity() {
         // --- SIDEBAR DEFINITION ---
         ModalNavigationDrawer(
             drawerState = drawerState,
-            gesturesEnabled = isLoggedIn, // Only allow swipe if logged in
+            gesturesEnabled = true,
             drawerContent = {
                 ModalDrawerSheet(modifier = Modifier.width(280.dp)) {
                     Column(
@@ -401,8 +535,12 @@ class MainActivity : ComponentActivity() {
                                 onClick = { authorFilterExpanded = true }
                             )
 
-                            val authors = remember(allBooks) {
-                                allBooks.mapNotNull { it.authors }.toSet().sorted()
+                            val authors = remember(allBooks, opdsBooks, currentLibrary?.sourceType) {
+                                if (currentLibrary?.sourceType == LibrarySourceType.OPDS) {
+                                    opdsBooks.flatMap { it.authors }
+                                } else {
+                                    allBooks.flatMap { it.authors.orEmpty().split(',') }
+                                }.map(String::trim).filter(String::isNotEmpty).distinct().sorted()
                             }
 
                             DropdownMenu(
@@ -413,7 +551,7 @@ class MainActivity : ComponentActivity() {
                                 DropdownMenuItem(
                                     text = { Text("All Authors") },
                                     onClick = {
-                                        searchQuery = ""
+                                        searchQuery = removeBookSearchFilter(searchQuery, "author")
                                         authorFilterExpanded = false
                                         scope.launch { drawerState.close() }
                                     }
@@ -422,8 +560,96 @@ class MainActivity : ComponentActivity() {
                                     DropdownMenuItem(
                                         text = { Text(author) },
                                         onClick = {
-                                            searchQuery = author
+                                            searchQuery = mergeBookSearchFilter(searchQuery, "author", author)
                                             authorFilterExpanded = false
+                                            scope.launch { drawerState.close() }
+                                        }
+                                    )
+                                }
+                            }
+                        }
+
+                        var languageFilterExpanded by remember { mutableStateOf(false) }
+
+                        Box {
+                            NavigationDrawerItem(
+                                label = { Text("Filter by Language") },
+                                selected = false,
+                                icon = { Icon(Icons.Default.Book, contentDescription = null) },
+                                onClick = { languageFilterExpanded = true }
+                            )
+
+                            val languages = remember(allBooks, opdsBooks, currentLibrary?.sourceType) {
+                                if (currentLibrary?.sourceType == LibrarySourceType.OPDS) {
+                                    opdsBooks.flatMap { it.searchLanguages() }
+                                } else {
+                                    allBooks.flatMap { calibreLanguages(it.languages) }
+                                }.map(::calibreLanguageName).distinct().sortedBy(String::normalizeForSearch)
+                            }
+
+                            DropdownMenu(
+                                expanded = languageFilterExpanded,
+                                onDismissRequest = { languageFilterExpanded = false },
+                                modifier = Modifier.heightIn(max = 400.dp)
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("All Languages") },
+                                    onClick = {
+                                        searchQuery = removeBookSearchFilter(searchQuery, "lang")
+                                        languageFilterExpanded = false
+                                        scope.launch { drawerState.close() }
+                                    }
+                                )
+                                languages.forEach { language ->
+                                    DropdownMenuItem(
+                                        text = { Text(language) },
+                                        onClick = {
+                                            searchQuery = mergeBookSearchFilter(searchQuery, "lang", language)
+                                            languageFilterExpanded = false
+                                            scope.launch { drawerState.close() }
+                                        }
+                                    )
+                                }
+                            }
+                        }
+
+                        var formatFilterExpanded by remember { mutableStateOf(false) }
+
+                        Box {
+                            NavigationDrawerItem(
+                                label = { Text("Filter by Format") },
+                                selected = false,
+                                icon = { Icon(Icons.Default.Book, contentDescription = null) },
+                                onClick = { formatFilterExpanded = true }
+                            )
+
+                            val formats = remember(allBooks, opdsBooks, currentLibrary?.sourceType) {
+                                if (currentLibrary?.sourceType == LibrarySourceType.OPDS) {
+                                    opdsBooks.flatMap { it.searchFormats() }
+                                } else {
+                                    allBooks.flatMap { calibreFormats(it.formatsAndFiles) }
+                                }.distinct().sortedBy(String::normalizeForSearch)
+                            }
+
+                            DropdownMenu(
+                                expanded = formatFilterExpanded,
+                                onDismissRequest = { formatFilterExpanded = false },
+                                modifier = Modifier.heightIn(max = 400.dp)
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("All Formats") },
+                                    onClick = {
+                                        searchQuery = removeBookSearchFilter(searchQuery, "format")
+                                        formatFilterExpanded = false
+                                        scope.launch { drawerState.close() }
+                                    }
+                                )
+                                formats.forEach { format ->
+                                    DropdownMenuItem(
+                                        text = { Text(format.uppercase()) },
+                                        onClick = {
+                                            searchQuery = mergeBookSearchFilter(searchQuery, "format", format)
+                                            formatFilterExpanded = false
                                             scope.launch { drawerState.close() }
                                         }
                                     )
@@ -467,22 +693,28 @@ class MainActivity : ComponentActivity() {
 
                         Spacer(Modifier.height(8.dp))
 
-                        // Logout Button
-                        NavigationDrawerItem(
-                            label = { Text("Logout") },
-                            selected = false,
-                            icon = { Icon(Icons.AutoMirrored.Filled.ExitToApp, contentDescription = null) },
-                            onClick = {
-                                logout(context) {
-                                    isLoggedIn = false
-                                    libraries = emptyList()
-                                    currentLibrary = null
-                                    showSettings = false
-                                    resumeCounter++ // Trigger UI refresh
+                        // Dropbox sign-in is irrelevant while browsing an OPDS library
+                        if (isLoggedIn || currentLibrary?.sourceType != LibrarySourceType.OPDS) {
+                            NavigationDrawerItem(
+                                label = { Text(if (isLoggedIn) "Logout" else "Sign in to Dropbox") },
+                                selected = false,
+                                icon = { Icon(Icons.AutoMirrored.Filled.ExitToApp, contentDescription = null) },
+                                onClick = {
+                                    if (isLoggedIn) {
+                                        logout(context) {
+                                            isLoggedIn = false
+                                            libraries = SettingsHelper.getLibraries(context)
+                                            currentLibrary = SettingsHelper.getCurrentLibrary(context)
+                                            showSettings = false
+                                            resumeCounter++
+                                        }
+                                    } else {
+                                        loginToDropbox()
+                                    }
+                                    scope.launch { drawerState.close() }
                                 }
-                                scope.launch { drawerState.close() }
-                            }
-                        )
+                            )
+                        }
                     }
                 }
             }
@@ -495,8 +727,8 @@ class MainActivity : ComponentActivity() {
                         val success = SettingsHelper.addLibrary(context, library)
                         if (success) {
                             libraries = SettingsHelper.getLibraries(context)
-                            currentLibrary = library
                             SettingsHelper.setCurrentLibraryId(context, library.id)
+                            currentLibrary = SettingsHelper.getCurrentLibrary(context) ?: library
                         }
                         showAddLibraryDialog = false
                     }
@@ -517,22 +749,31 @@ class MainActivity : ComponentActivity() {
             // --- MAIN CONTENT AREA ---
             Scaffold(
                 topBar = {
-                    if (isLoggedIn) {
-                        CenterAlignedTopAppBar(
-                            title = {
-                                if (showSettings) {
-                                    Text("Settings")
-                                } else {
-                                    SearchBar(query = searchQuery, onQueryChange = { searchQuery = it })
+                    CenterAlignedTopAppBar(
+                        title = {
+                            if (showingBookDetails) {
+                                Text("Book details")
+                            } else if (showSettings) {
+                                Text("Settings")
+                            } else {
+                                SearchBar(query = searchQuery, onQueryChange = { searchQuery = it })
+                            }
+                        },
+                        navigationIcon = {
+                            if (showingBookDetails) {
+                                IconButton(onClick = ::navigateBackFromBook) {
+                                    Icon(
+                                        Icons.AutoMirrored.Filled.ArrowBack,
+                                        contentDescription = "Back"
+                                    )
                                 }
-                            },
-                            navigationIcon = {
+                            } else {
                                 IconButton(onClick = { scope.launch { drawerState.open() } }) {
                                     Icon(Icons.Default.Menu, contentDescription = "Menu")
                                 }
                             }
-                        )
-                    }
+                        }
+                    )
                 },
                 snackbarHost = {
                     // Show error message if library fails to load
@@ -550,7 +791,23 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             ) { innerPadding ->
-                if (isLoggedIn && showSettings) {
+                if (showingBookDetails) {
+                    selectedDropboxBook?.let { book ->
+                        currentLibrary?.let { library ->
+                            BookDetailsPage(
+                                book = book,
+                                library = library,
+                                modifier = Modifier.padding(innerPadding)
+                            )
+                        }
+                    }
+                    selectedOpdsBook?.let { book ->
+                        OpdsBookDetailsPage(
+                            book = book,
+                            modifier = Modifier.padding(innerPadding)
+                        )
+                    }
+                } else if (showSettings) {
                     SettingsScreen(
                         themeMode = themeMode,
                         onThemeModeChange = {
@@ -569,8 +826,42 @@ class MainActivity : ComponentActivity() {
                         verticalArrangement = Arrangement.Center,
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        if (isLoggedIn) {
-                            if (currentPath == null) {
+                        if (currentLibrary?.sourceType == LibrarySourceType.OPDS) {
+                            OpdsBookGridScreen(
+                                libraryId = currentLibrary?.id.orEmpty(),
+                                books = filteredOpdsBooks,
+                                gridState = opdsGridState,
+                                isRefreshing = isRefreshing,
+                                canLoadMore = opdsCanLoadMore,
+                                isLoadingMore = opdsLoadingMore,
+                                onLoadMore = {
+                                    val repository = opdsRepository
+                                    if (repository != null && opdsCanLoadMore && !opdsLoadingMore) {
+                                        scope.launch {
+                                            opdsLoadingMore = true
+                                            try {
+                                                val result = repository.fetchMore()
+                                                opdsBooks = opdsBooks + result.books
+                                                opdsCanLoadMore = result.hasMore
+                                                libraryError = result.errorMessage
+                                            } finally {
+                                                opdsLoadingMore = false
+                                            }
+                                        }
+                                    }
+                                },
+                                onLoadDetails = { book ->
+                                    opdsRepository?.loadDetails(book) ?: book
+                                },
+                                onBookSelected = { selectedOpdsBook = it },
+                                onError = { libraryError = it },
+                                onRefresh = {
+                                    isRefreshing = true
+                                    refreshTrigger++
+                                }
+                            )
+                        } else if (currentPath == null) {
+                            if (isLoggedIn) {
                                 FileBrowser(onFolderSelected = { path ->
                                     // Create a default library from the selected path
                                     val newLibrary = Library(
@@ -587,26 +878,35 @@ class MainActivity : ComponentActivity() {
                                     showSettings = false
                                 })
                             } else {
-                                if (allBooks.isEmpty() && !isRefreshing) {
-                                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                        CircularProgressIndicator()
-                                    }
-                                } else {
-                                    BookGridScreen(
-                                        books = filteredBooks,
-                                        calibreLibraryPath = currentPath,
-                                        currentLibrary = currentLibrary,
-                                        isRefreshing = isRefreshing,
-                                        onRefresh = {
-                                            isRefreshing = true
-                                            refreshTrigger++
-                                        }
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text(
+                                        "Add a Dropbox or OPDS library to get started, or sign in to Dropbox to browse folders.",
+                                        style = MaterialTheme.typography.bodyLarge
                                     )
+                                    Spacer(Modifier.height(16.dp))
+                                    Button(onClick = { showAddLibraryDialog = true }) {
+                                        Text("Add Library")
+                                    }
                                 }
                             }
                         } else {
-                            Button(onClick = { loginToDropbox() }) {
-                                Text("Login to Dropbox")
+                            if (allBooks.isEmpty() && !isRefreshing) {
+                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    CircularProgressIndicator()
+                                }
+                            } else {
+                                BookGridScreen(
+                                    books = filteredBooks,
+                                    calibreLibraryPath = currentPath,
+                                    currentLibrary = currentLibrary,
+                                    isRefreshing = isRefreshing,
+                                    gridState = dropboxGridState,
+                                    onBookSelected = { selectedDropboxBook = it },
+                                    onRefresh = {
+                                        isRefreshing = true
+                                        refreshTrigger++
+                                    }
+                                )
                             }
                         }
                     }
@@ -622,9 +922,10 @@ class MainActivity : ComponentActivity() {
         calibreLibraryPath: String,
         currentLibrary: Library?,
         isRefreshing: Boolean,
+        gridState: androidx.compose.foundation.lazy.grid.LazyGridState,
+        onBookSelected: (GetAllBookDetails) -> Unit,
         onRefresh: () -> Unit
     ) {
-        var selectedBook by remember { mutableStateOf<GetAllBookDetails?>(null) }
         val context = LocalContext.current
 
         if (books.isEmpty() && !isRefreshing) {
@@ -635,13 +936,6 @@ class MainActivity : ComponentActivity() {
                 Text("No books found matching your search.")
             }
             return
-        }
-
-        val gridState = rememberLazyGridState()
-        
-        // Scroll to top when library changes
-        LaunchedEffect(currentLibrary?.id) {
-            gridState.scrollToItem(0)
         }
 
         LaunchedEffect(
@@ -694,21 +988,12 @@ class MainActivity : ComponentActivity() {
                         libraryId = currentLibrary?.id ?: "default",
                         calibreLibraryPath = calibreLibraryPath,
                         sharedLinkUrl = currentLibrary?.sharedLinkUrl,
-                        onBookClicked = { selectedBook = it }
+                        onBookClicked = onBookSelected
                     )
                 }
             }
         }
 
-        selectedBook?.let { book ->
-            currentLibrary?.let { library ->
-                BookDetailsDialog(
-                    book = book,
-                    library = library,
-                    onDismissRequest = { selectedBook = null }
-                )
-            }
-        }
     }
 
     @Composable

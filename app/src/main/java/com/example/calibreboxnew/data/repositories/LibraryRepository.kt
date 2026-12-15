@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import android.util.Log
 import androidx.core.content.edit
 import com.example.calibreboxnew.model.Library
+import com.example.calibreboxnew.model.LibrarySourceType
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.util.UUID
@@ -81,9 +82,18 @@ class LibraryRepository(context: Context) {
     fun addLibrary(library: Library): Boolean {
         val libraries = getLibraries().toMutableList()
         
-        // Check if path already exists
-        if (libraries.any { it.dropboxPath == library.dropboxPath }) {
-            Log.w("LibraryRepository", "Library with path ${library.dropboxPath} already exists")
+        val alreadyExists = libraries.any { existing ->
+            when (library.sourceType) {
+                LibrarySourceType.DROPBOX ->
+                    existing.sourceType == LibrarySourceType.DROPBOX &&
+                        existing.dropboxPath == library.dropboxPath
+                LibrarySourceType.OPDS ->
+                    existing.sourceType == LibrarySourceType.OPDS &&
+                        existing.opdsUrl == library.opdsUrl
+            }
+        }
+        if (alreadyExists) {
+            Log.w("LibraryRepository", "Library source already exists: ${library.sourceType}")
             return false
         }
         

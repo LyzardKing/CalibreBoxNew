@@ -14,12 +14,9 @@ import android.widget.Toast
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Backup
-import androidx.compose.material.icons.filled.Save
-import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -28,8 +25,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.example.calibreboxnew.model.Library
 import com.example.calibreboxnew.dropbox.DropboxFileProvider
 import com.example.calibreboxnew.db.GetAllBookDetails
@@ -45,16 +40,19 @@ import android.os.Build
 import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.MediaStore
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import java.io.File
 import java.io.FileOutputStream
 import com.example.calibreboxnew.ui.settings.DownloadFolderSettings
+import kotlinx.coroutines.DelicateCoroutinesApi
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun BookDetailsDialog(
+fun BookDetailsPage(
     book: GetAllBookDetails,
     library: Library,
-    onDismissRequest: () -> Unit
+    modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -70,16 +68,12 @@ fun BookDetailsDialog(
         else Toast.makeText(context, "Storage permission is required to save to Downloads", Toast.LENGTH_LONG).show()
     }
 
-    Dialog(
-            onDismissRequest = onDismissRequest,
-            properties = DialogProperties(usePlatformDefaultWidth = false)
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(24.dp)
     ) {
-        Card(
-                modifier = Modifier.fillMaxWidth(0.9f).padding(vertical = 24.dp),
-                elevation = CardDefaults.cardElevation(defaultElevation = 8.dp),
-                shape = MaterialTheme.shapes.extraLarge
-        ) {
-            Column(modifier = Modifier.padding(24.dp).verticalScroll(rememberScrollState())) {
                 // Title and Authors
                 Text(
                         text = book.title,
@@ -161,7 +155,7 @@ fun BookDetailsDialog(
                                     label = {},
                                     leadingIcon = {
                                         Icon(
-                                            Icons.Default.OpenInNew,
+                                            Icons.AutoMirrored.Filled.OpenInNew,
                                             contentDescription = "Open",
                                             Modifier.size(18.dp)
                                         )
@@ -298,14 +292,6 @@ fun BookDetailsDialog(
 
                 Spacer(modifier = Modifier.height(24.dp))
 
-                // Bottom Action
-                Button(
-                        onClick = onDismissRequest,
-                        modifier = Modifier.align(Alignment.End),
-                        contentPadding = PaddingValues(horizontal = 24.dp)
-                ) { Text("Close") }
-            }
-        }
     }
 }
 
@@ -357,6 +343,7 @@ private fun openFileWithIntent(
     }
 }
 
+@OptIn(DelicateCoroutinesApi::class)
 private fun saveFileToDownloads(
         context: Context,
         dropboxPath: String,

@@ -10,7 +10,6 @@ if (localPropertiesFile.exists()) {
 
 plugins {
     alias(libs.plugins.android.application)
-    alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.sqldelight)
@@ -19,9 +18,8 @@ plugins {
 
 android {
     namespace = "com.example.calibreboxnew"
-    // AGP 8.13.2 requires Android 35 build tools.
-    compileSdk = 36
-    buildToolsVersion = "36.0.0"
+    compileSdk = 37
+    compileSdkMinor = 2
 
     sourceSets {
         getByName("main") {
@@ -32,7 +30,7 @@ android {
     defaultConfig {
         applicationId = "com.example.calibreboxnew"
         minSdk = 26
-        targetSdk = 36
+        targetSdk = 37
         versionCode = 10303
         versionName = "1.3.2"
 
@@ -48,6 +46,7 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -55,17 +54,19 @@ android {
         }
     }
     compileOptions {
+        isCoreLibraryDesugaringEnabled = true
         sourceCompatibility = JavaVersion.VERSION_11
         targetCompatibility = JavaVersion.VERSION_11
-    }
-    kotlin {
-        compilerOptions {
-            jvmTarget = JvmTarget.JVM_11
-        }
     }
     buildFeatures {
         compose = true
         buildConfig = true
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget = JvmTarget.JVM_11
     }
 }
 
@@ -83,6 +84,8 @@ dependencies {
     implementation(libs.dropbox.android.sdk)
     implementation(libs.sqldelight.android.driver)
     implementation(libs.kotlinx.serialization.json)
+    implementation(libs.readium.opds)
+    coreLibraryDesugaring(libs.desugar.jdk.libs)
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.activity.compose)
@@ -96,7 +99,6 @@ dependencies {
     testImplementation(libs.junit)
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.espresso.core)
-    androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)
     debugImplementation(libs.androidx.compose.ui.tooling)
     debugImplementation(libs.androidx.compose.ui.test.manifest)

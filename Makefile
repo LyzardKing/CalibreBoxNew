@@ -6,8 +6,15 @@ GRADLEW = ./gradlew
 BUILD_TYPE = assembleDebug
 APK_PATH = app/build/outputs/apk/debug/app-debug.apk
 OUTPUT_NAME = unsigned-app.apk
+AVD_NAME ?= test
+EMULATOR_SDK = $(shell brew --prefix)/share/android-commandlinetools
 
-.PHONY: all help clean build copy-apk bump
+# Scoped to emulate so gradle builds don't pick up (and download into) the brew SDK
+emulate: export ANDROID_HOME = $(EMULATOR_SDK)
+emulate: export ANDROID_SDK_ROOT = $(EMULATOR_SDK)
+emulate: export PATH := $(EMULATOR_SDK)/cmdline-tools/latest/bin:$(EMULATOR_SDK)/platform-tools:$(EMULATOR_SDK)/emulator:$(PATH)
+
+.PHONY: all help clean build copy-apk bump emulate
 
 # Default target
 all: build copy-apk
@@ -59,3 +66,15 @@ bump:
 ## logcat: View real-time logs from the app
 logcat:
 	$(ADB) logcat --pid=$$($(ADB) shell pidof -s $(PACKAGE_NAME))
+
+## emulate: Launch the app in an Android emulator
+# sdkmanager "platform-tools" "emulator" "system-images;android-34;google_apis;x86_64"
+# avdmanager create avd -n test -k "system-images;android-34;google_apis;x86_64"
+emulate:
+	@echo "Launching emulator..."
+	@nohup emulator -avd $(AVD_NAME) >/tmp/emulator.log 2>&1 &
+	@echo "Waiting for emulator to boot..."
+	$(ADB) wait-for-device
+	@until [ "$$($(ADB) shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; do sleep 2; done
+	@echo "Installing and launching app on emulator..."
+	$(MAKE) run

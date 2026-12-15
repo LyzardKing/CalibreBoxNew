@@ -1,6 +1,6 @@
 # CalibreBoxNew — Android Calibre Manager
 
-This repository contains an Android application that reads and manages a Calibre e-book library hosted on Dropbox. The project includes a Makefile wrapper for common build, copy, install and run tasks and uses the Gradle wrapper to build the Android app.
+This repository contains an Android application for browsing Calibre libraries from Dropbox or an OPDS catalog. The project includes a Makefile wrapper for common build, copy, install and run tasks and uses the Gradle wrapper to build the Android app.
 
 ## Functionality
 
@@ -8,7 +8,9 @@ This repository contains an Android application that reads and manages a Calibre
 - Download books to local storage
 - Share books directly from the app
 - Send books to Kobo (via the Dropbox integration)
-- Add additional libraries
+- Add additional Dropbox or OPDS libraries
+- Browse OPDS catalogs in batches, with server-side search when supported
+- Download OPDS book files only when selected
 
 ## Quick summary
 
@@ -22,7 +24,20 @@ This repository contains an Android application that reads and manages a Calibre
 - Android SDK and a JDK compatible with the Android Gradle Plugin
 - Android 6.0+ (API 23+) by default — change `minSdk` in the module `build.gradle.kts` if you need a different minimum
 - Kotlin compatible with the project (follow `build.gradle.kts` versions)
-- A Dropbox account and an App Key to access Dropbox files
+- A Dropbox account and an App Key to access Dropbox files (for Dropbox libraries)
+- An OPDS catalog URL (for OPDS libraries)
+
+OPDS catalogs can use HTTP or HTTPS. HTTP connections are unencrypted; use HTTPS when
+available. OPDS browsing follows catalog pagination, loads more books as you scroll,
+and uses server-side search when the catalog supports it. Catalogues without search
+support are filtered locally over the loaded books. Acquisition links (such as EPUB
+files) are not fetched until the user chooses a download. OPDS Catalog 1.2 and 2.0
+feeds are parsed with the Readium Kotlin Toolkit.
+
+Book search accepts multiple AND-combined terms. Plain terms search title, author,
+and description; use `title:`, `author:`, `lang:` (or `language:`), and `format:` to
+target a field. Quote values containing spaces, for example
+`author:"Jane Austen" format:EPUB`.
 
 ## Configuration (Dropbox keys and secrets)
 
