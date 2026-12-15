@@ -226,7 +226,6 @@ fun AddLibraryDialog(
                     }
 
                     var extractedPath = DropboxUrlParser.extractPath(trimmedInput)
-                    val resolvedName = trimmedName
                     var sharedLink: String? = null
 
                     if (extractedPath == null) {
@@ -236,7 +235,7 @@ fun AddLibraryDialog(
 
                     if (DropboxUrlParser.isSharedLink(extractedPath)) {
                         sharedLink = extractedPath
-                        extractedPath = "/" + resolvedName.replace(" ", "_")
+                        extractedPath = "/" + trimmedName.replace(" ", "_")
                     }
 
                     val finalPath = extractedPath
@@ -258,7 +257,7 @@ fun AddLibraryDialog(
                             onLibraryAdded(
                                 Library(
                                     id = UUID.randomUUID().toString(),
-                                    name = resolvedName,
+                                    name = trimmedName,
                                     dropboxPath = finalPath,
                                     isDefault = false,
                                     sharedLinkUrl = finalSharedLink

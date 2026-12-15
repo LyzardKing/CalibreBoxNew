@@ -37,7 +37,6 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun OpdsBookGridScreen(
     libraryId: String,

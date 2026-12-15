@@ -14,6 +14,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
+import kotlin.time.Duration.Companion.milliseconds
 
 object CoverCacheHelper {
 
@@ -88,7 +89,7 @@ object CoverCacheHelper {
                 while (true) {
                     waitForForegroundDownloads()
                     if (coverLock.tryLock()) break
-                    delay(50)
+                    delay(50.milliseconds)
                 }
                 backgroundLoads.add(key)
             } else if (!coverLock.tryLock()) {
@@ -146,7 +147,9 @@ object CoverCacheHelper {
             var output: FileOutputStream? = null
             try {
                 output = atomicFile.startWrite()
-                output.write(bytes)
+                withContext(Dispatchers.IO) {
+                    output.write(bytes)
+                }
                 atomicFile.finishWrite(output)
             } catch (e: Exception) {
                 output?.let(atomicFile::failWrite)
@@ -159,7 +162,7 @@ object CoverCacheHelper {
 
     private suspend fun waitForForegroundDownloads() {
         while (foregroundDownloads.get() > 0) {
-            delay(50)
+            delay(50.milliseconds)
         }
     }
 

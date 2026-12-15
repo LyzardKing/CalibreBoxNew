@@ -20,7 +20,6 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.automirrored.filled.LibraryBooks
@@ -83,8 +82,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.TimeUnit
+import kotlin.time.Duration.Companion.milliseconds
 
 private suspend fun loadLibraryCover(
     context: Context,
@@ -256,7 +257,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    @OptIn(ExperimentalMaterial3Api::class)
     @Composable
     fun MainScreen() {
         val context = LocalContext.current
@@ -272,8 +272,7 @@ class MainActivity : ComponentActivity() {
         // Derive path directly from currentLibrary
         val calibreLibraryPath = currentLibrary?.dropboxPath
             ?.takeIf { currentLibrary?.sourceType == LibrarySourceType.DROPBOX }
-        val currentPath = calibreLibraryPath
-        
+
         // Dialog states
         var showAddLibraryDialog by remember { mutableStateOf(false) }
         var showLibraryManagement by remember { mutableStateOf(false) }
@@ -283,6 +282,15 @@ class MainActivity : ComponentActivity() {
         val dropboxGridState = remember(currentLibrary?.id) { LazyGridState() }
         val opdsGridState = remember(currentLibrary?.id) { LazyGridState() }
         val showingBookDetails = selectedDropboxBook != null || selectedOpdsBook != null
+
+        fun dismissOverlaysAndLoginToDropbox() {
+            showAddLibraryDialog = false
+            showLibraryManagement = false
+            scope.launch {
+                withFrameNanos { }
+                loginToDropbox()
+            }
+        }
 
         fun navigateBackFromBook() {
             selectedDropboxBook = null
@@ -313,19 +321,21 @@ class MainActivity : ComponentActivity() {
         }
         
         // Load books when library changes or refresh is triggered
-        LaunchedEffect(currentLibrary?.id, currentPath, refreshTrigger) {
+        LaunchedEffect(currentLibrary?.id, calibreLibraryPath, refreshTrigger) {
             val replaceCoverCacheWork = isRefreshing
             // Clear books immediately when library changes
             allBooks = emptyList()
             
-            if (currentLibrary?.sourceType == LibrarySourceType.DROPBOX && currentPath != null) {
+            if (currentLibrary?.sourceType == LibrarySourceType.DROPBOX && calibreLibraryPath != null) {
                 try {
                     libraryError = null
                     if (isRefreshing) {
-                        DatabaseHelper.reDownloadDatabase(context, currentPath, currentLibrary?.sharedLinkUrl, libraryId = currentLibrary?.id ?: "default")
+                        DatabaseHelper.reDownloadDatabase(context,
+                            calibreLibraryPath, currentLibrary?.sharedLinkUrl, libraryId = currentLibrary?.id ?: "default")
                         isRefreshing = false
                     }
-                    DatabaseHelper.init(context, currentPath, sharedLinkUrl = currentLibrary?.sharedLinkUrl, libraryId = currentLibrary?.id ?: "default")
+                    DatabaseHelper.init(context,
+                        calibreLibraryPath, sharedLinkUrl = currentLibrary?.sharedLinkUrl, libraryId = currentLibrary?.id ?: "default")
                     val books = withContext(Dispatchers.IO) {
                         DatabaseHelper.getBooks()
                     }
@@ -381,7 +391,7 @@ class MainActivity : ComponentActivity() {
             opdsLoadingMore = false
             libraryError = null
             try {
-                delay(300)
+                delay(300.milliseconds)
                 val result = repository.startBrowse(catalogUrl, searchQuery)
                 opdsBooks = result.books
                 opdsCanLoadMore = result.hasMore
@@ -395,7 +405,7 @@ class MainActivity : ComponentActivity() {
         var sortOrder by remember { mutableStateOf(SortOrder.RECENTLY_ADDED) }
 
         val filteredBooks by produceState(
-            initialValue = emptyList<GetAllBookDetails>(),
+            initialValue = emptyList(),
             sortOrder,
             allBooks,
             searchQuery
@@ -745,7 +755,7 @@ class MainActivity : ComponentActivity() {
             if (showAddLibraryDialog) {
                 AddLibraryDialog(
                     isDropboxLoggedIn = isLoggedIn,
-                    onDropboxLogin = { loginToDropbox() },
+                    onDropboxLogin = ::dismissOverlaysAndLoginToDropbox,
                     onDismiss = { showAddLibraryDialog = false },
                     onLibraryAdded = { library ->
                         val success = SettingsHelper.addLibrary(context, library)
@@ -763,7 +773,7 @@ class MainActivity : ComponentActivity() {
             if (showLibraryManagement) {
                 LibraryManagementSheet(
                     isDropboxLoggedIn = isLoggedIn,
-                    onDropboxLogin = { loginToDropbox() },
+                    onDropboxLogin = ::dismissOverlaysAndLoginToDropbox,
                     onDismiss = { showLibraryManagement = false },
                     onLibrariesChanged = {
                         libraries = SettingsHelper.getLibraries(context)
@@ -861,12 +871,11 @@ class MainActivity : ComponentActivity() {
                                 canLoadMore = opdsCanLoadMore,
                                 isLoadingMore = opdsLoadingMore,
                                 onLoadMore = {
-                                    val repository = opdsRepository
-                                    if (repository != null && opdsCanLoadMore && !opdsLoadingMore) {
+                                    if (opdsRepository != null && opdsCanLoadMore && !opdsLoadingMore) {
                                         scope.launch {
                                             opdsLoadingMore = true
                                             try {
-                                                val result = repository.fetchMore()
+                                                val result = opdsRepository.fetchMore()
                                                 opdsBooks = opdsBooks + result.books
                                                 opdsCanLoadMore = result.hasMore
                                                 libraryError = result.errorMessage
@@ -886,7 +895,7 @@ class MainActivity : ComponentActivity() {
                                     refreshTrigger++
                                 }
                             )
-                        } else if (currentPath == null) {
+                        } else if (calibreLibraryPath == null) {
                             if (isLoggedIn) {
                                 FileBrowser(onFolderSelected = { path ->
                                     // Create a default library from the selected path
@@ -923,7 +932,7 @@ class MainActivity : ComponentActivity() {
                             } else {
                                 BookGridScreen(
                                     books = filteredBooks,
-                                    calibreLibraryPath = currentPath,
+                                    calibreLibraryPath = calibreLibraryPath,
                                     currentLibrary = currentLibrary,
                                     isRefreshing = isRefreshing,
                                     gridState = dropboxGridState,
@@ -941,14 +950,13 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    @OptIn(ExperimentalMaterial3Api::class)
     @Composable
     fun BookGridScreen(
         books: List<GetAllBookDetails>,
         calibreLibraryPath: String,
         currentLibrary: Library?,
         isRefreshing: Boolean,
-        gridState: androidx.compose.foundation.lazy.grid.LazyGridState,
+        gridState: LazyGridState,
         onBookSelected: (GetAllBookDetails) -> Unit,
         onRefresh: () -> Unit
     ) {
@@ -976,7 +984,7 @@ class MainActivity : ComponentActivity() {
                 val lastVisibleIndex = visibleItems.maxOfOrNull { it.index } ?: -1
                 val columnCount = visibleItems.maxOfOrNull { it.column + 1 } ?: 1
                 lastVisibleIndex to columnCount
-            }.distinctUntilChanged().collectLatest { (lastVisibleIndex, columnCount) ->
+            }.distinctUntilChanged().collectLatest { [lastVisibleIndex, columnCount] ->
                 val library = currentLibrary ?: return@collectLatest
                 val firstPrefetchIndex = lastVisibleIndex + 1
                 val lastPrefetchIndex =

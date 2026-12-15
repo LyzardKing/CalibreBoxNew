@@ -149,7 +149,7 @@ object OpdsFeedParser {
         val imageLinks = subcollections["images"].orEmpty().flatMap { it.links }
         val opdsLinks = (links + imageLinks).flatMap { it.toOpdsLinks(baseUrl) }
         val entryMetadata = publicationMetadata.otherMetadata
-            .mapValues { (_, value) -> value.toMetadataValues() }
+            .mapValues { [_, value] -> value.toMetadataValues() }
             .toMutableMap()
         publicationMetadata.identifier?.let { entryMetadata["id"] = listOf(it) }
         publicationMetadata.localizedTitle?.string?.let {

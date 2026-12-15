@@ -23,6 +23,7 @@ import androidx.core.content.ContextCompat
 import com.example.calibreboxnew.opds.OpdsBook
 import com.example.calibreboxnew.opds.OpdsLink
 import java.util.Locale
+import androidx.core.net.toUri
 
 @Composable
 fun OpdsBookDetailsPage(
@@ -121,7 +122,7 @@ fun OpdsBookDetailsPage(
 }
 
 private fun queueOpdsDownload(context: Context, title: String, link: OpdsLink) {
-    val uri = runCatching { Uri.parse(link.href) }.getOrNull()
+    val uri = runCatching { link.href.toUri() }.getOrNull()
     if (uri == null || uri.scheme !in setOf("http", "https")) {
         Toast.makeText(context, "The catalog provided an invalid download link", Toast.LENGTH_LONG).show()
         return
@@ -158,7 +159,7 @@ private fun extensionFor(link: OpdsLink): String {
         "application/pdf" -> "pdf"
         "application/zip" -> "zip"
         "text/html" -> "html"
-        else -> Uri.parse(link.href).lastPathSegment
+        else -> link.href.toUri().lastPathSegment
             ?.substringAfterLast('.', "")
             ?.takeIf { it.matches(Regex("[A-Za-z0-9]{1,8}")) }
             ?.lowercase(Locale.ROOT)

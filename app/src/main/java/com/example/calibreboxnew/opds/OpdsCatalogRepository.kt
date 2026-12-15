@@ -8,7 +8,6 @@ import android.util.Log
 import android.util.Xml
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.xmlpull.v1.XmlPullParserException
 import org.xmlpull.v1.XmlPullParser
@@ -23,6 +22,7 @@ import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.util.ArrayDeque
 import java.util.Locale
+import androidx.core.database.sqlite.transaction
 
 data class OpdsBook(
     val id: Long,
@@ -116,10 +116,6 @@ class OpdsCatalogRepository(
     private val visitedPages = mutableSetOf<String>()
     private val seenBooks = mutableSetOf<String>()
 
-    suspend fun getBooks(): List<OpdsBook> = withContext(Dispatchers.IO) {
-        cache.getBooks()
-    }
-
     suspend fun startBrowse(
         rootUrl: String,
         query: String,
@@ -183,67 +179,11 @@ class OpdsCatalogRepository(
                 acquisitions = acquisitions,
                 metadata = feed.entries.flatMap { it.metadata.entries }
                     .groupBy({ it.key }, { it.value })
-                    .mapValues { (_, values) -> values.flatten().distinct() },
+                    .mapValues { [_, values] -> values.flatten().distinct() },
                 detailsUrl = null
             )
         } catch (e: IllegalArgumentException) {
             throw IOException("The server returned invalid book details: ${e.message}", e)
-        }
-    }
-
-    suspend fun syncAll(rootUrl: String): OpdsSyncResult = withContext(Dispatchers.IO) {
-        cache.beginSync()
-        val queue = ArrayDeque<String>().apply { add(rootUrl) }
-        val visited = mutableSetOf<String>()
-
-        try {
-            while (queue.isNotEmpty()) {
-                val feedUrl = queue.removeFirst()
-                if (!visited.add(feedUrl)) continue
-
-                val previous = cache.getFeed(feedUrl)
-                val loaded = downloadFeed(feedUrl, previous)
-                if (loaded !== previous) {
-                    cache.putFeed(feedUrl, loaded)
-                }
-
-                val feed = loaded.feed
-                feed.entries.forEach { entry ->
-                    entry.toBook()?.let(cache::stageBook)
-                    entry.links
-                        .asSequence()
-                        .filter { it.isSubsection && !it.templated }
-                        .forEach { queue.addLast(it.href) }
-                }
-                feed.nextPageUrl?.let(queue::addLast)
-            }
-
-            cache.commitSync()
-            OpdsSyncResult(cache.getBooks(), visited.size)
-        } catch (e: IOException) {
-            cache.abortSync()
-            Log.w(TAG, "OPDS sync failed after ${visited.size} feeds", e)
-            OpdsSyncResult(
-                books = cache.getBooks(),
-                feedsVisited = visited.size,
-                errorMessage = e.message ?: "Could not sync the OPDS catalog"
-            )
-        } catch (e: XmlPullParserException) {
-            cache.abortSync()
-            Log.w(TAG, "Invalid OPDS feed after ${visited.size} feeds", e)
-            OpdsSyncResult(
-                books = cache.getBooks(),
-                feedsVisited = visited.size,
-                errorMessage = "The server returned an invalid OPDS feed: ${e.message}"
-            )
-        } catch (e: IllegalArgumentException) {
-            cache.abortSync()
-            Log.w(TAG, "Invalid OPDS URL or feed after ${visited.size} feeds", e)
-            OpdsSyncResult(
-                books = cache.getBooks(),
-                feedsVisited = visited.size,
-                errorMessage = e.message ?: "The server returned an invalid OPDS feed"
-            )
         }
     }
 
@@ -619,34 +559,54 @@ class OpdsCatalogRepository(
 
         fun commitSync() {
             val db = writableDatabase
-            db.beginTransaction()
-            try {
-                db.query(STAGING_TABLE, null, null, null, null, null, null).use { cursor ->
-                    while (cursor.moveToNext()) {
-                        val values = ContentValues().apply {
-                            put("opds_id", cursor.getString(cursor.getColumnIndexOrThrow("opds_id")))
-                            put("title", cursor.getString(cursor.getColumnIndexOrThrow("title")))
-                            put("authors_json", cursor.getString(cursor.getColumnIndexOrThrow("authors_json")))
-                            put("description", cursor.getStringOrNull(cursor.getColumnIndexOrThrow("description")))
-                            put("cover_url", cursor.getStringOrNull(cursor.getColumnIndexOrThrow("cover_url")))
-                            put("acquisitions_json", cursor.getString(cursor.getColumnIndexOrThrow("acquisitions_json")))
-                            put("metadata_json", cursor.getString(cursor.getColumnIndexOrThrow("metadata_json")))
-                        }
-                        val opdsId = values.getAsString("opds_id")
-                        if (db.update(BOOKS_TABLE, values, "opds_id = ?", arrayOf(opdsId)) == 0) {
-                            db.insertOrThrow(BOOKS_TABLE, null, values)
+            db.transaction {
+                try {
+                    query(STAGING_TABLE, null, null, null, null, null, null).use { cursor ->
+                        while (cursor.moveToNext()) {
+                            val values = ContentValues().apply {
+                                put(
+                                    "opds_id",
+                                    cursor.getString(cursor.getColumnIndexOrThrow("opds_id"))
+                                )
+                                put(
+                                    "title",
+                                    cursor.getString(cursor.getColumnIndexOrThrow("title"))
+                                )
+                                put(
+                                    "authors_json",
+                                    cursor.getString(cursor.getColumnIndexOrThrow("authors_json"))
+                                )
+                                put(
+                                    "description",
+                                    cursor.getStringOrNull(cursor.getColumnIndexOrThrow("description"))
+                                )
+                                put(
+                                    "cover_url",
+                                    cursor.getStringOrNull(cursor.getColumnIndexOrThrow("cover_url"))
+                                )
+                                put(
+                                    "acquisitions_json",
+                                    cursor.getString(cursor.getColumnIndexOrThrow("acquisitions_json"))
+                                )
+                                put(
+                                    "metadata_json",
+                                    cursor.getString(cursor.getColumnIndexOrThrow("metadata_json"))
+                                )
+                            }
+                            val opdsId = values.getAsString("opds_id")
+                            if (update(BOOKS_TABLE, values, "opds_id = ?", arrayOf(opdsId)) == 0) {
+                                insertOrThrow(BOOKS_TABLE, null, values)
+                            }
                         }
                     }
+                    delete(
+                        BOOKS_TABLE,
+                        "opds_id NOT IN (SELECT opds_id FROM $STAGING_TABLE)",
+                        null
+                    )
+                    delete(STAGING_TABLE, null, null)
+                } finally {
                 }
-                db.delete(
-                    BOOKS_TABLE,
-                    "opds_id NOT IN (SELECT opds_id FROM $STAGING_TABLE)",
-                    null
-                )
-                db.delete(STAGING_TABLE, null, null)
-                db.setTransactionSuccessful()
-            } finally {
-                db.endTransaction()
             }
         }
 
@@ -704,7 +664,7 @@ class OpdsCatalogRepository(
                         metadata = variants
                             .flatMap { it.metadata.entries }
                             .groupBy({ it.key }, { it.value })
-                            .mapValues { (_, values) -> values.flatten().distinct() },
+                            .mapValues { [_, values] -> values.flatten().distinct() },
                         description = variants.firstNotNullOfOrNull { it.description?.takeIf(String::isNotBlank) }
                     )
                 }

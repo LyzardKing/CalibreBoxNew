@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.util.Log
+import androidx.core.content.edit
 
 object DownloadFolderSettings {
     private const val PREFERENCES_NAME = "app_settings"
@@ -39,12 +40,10 @@ object DownloadFolderSettings {
         }
 
         context.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .apply {
+            .edit {
                 if (uri == null) remove(DOWNLOAD_FOLDER_KEY)
                 else putString(DOWNLOAD_FOLDER_KEY, uri.toString())
             }
-            .apply()
     }
 
     fun getDisplayName(context: Context, treeUri: Uri): String {

@@ -47,7 +47,6 @@ import java.io.FileOutputStream
 import com.example.calibreboxnew.ui.settings.DownloadFolderSettings
 import kotlinx.coroutines.DelicateCoroutinesApi
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun BookDetailsPage(
     book: GetAllBookDetails,
@@ -309,7 +308,7 @@ private fun openFileWithIntent(
                         ?: "application/octet-stream"
 
         // Create a content URI using the DropboxFileProvider
-        // The actual download will happen when the user selects an app and it tries to read the file
+        // The actual download will happen when the user selects an app, and it tries to read the file
         val contentUri = DropboxFileProvider.createUri(
             authority = context.packageName,
             dropboxPath = dropboxPath,
@@ -445,7 +444,7 @@ private fun sendFile(
         val mimeType = MimeTypeMap.getSingleton().getMimeTypeFromExtension(format.lowercase()) ?: "*/*"
 
         // Create a content URI using the DropboxFileProvider
-        // The actual download will happen when the user selects an app and it tries to read the file
+        // The actual download will happen when the user selects an app, and it tries to read the file
         val contentUri = DropboxFileProvider.createUri(
             authority = context.packageName,
             dropboxPath = dropboxPath,

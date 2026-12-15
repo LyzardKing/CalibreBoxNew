@@ -1,6 +1,5 @@
 package com.example.calibreboxnew.utils
 
-import android.net.Uri
 import android.util.Log
 import androidx.core.net.toUri
 
@@ -97,14 +96,6 @@ object DropboxUrlParser {
         } catch (e: Exception) {
             return false
         }
-    }
-    
-    /**
-     * Checks if the path is a URL (either direct path or shared link)
-     */
-    fun isUrl(input: String): Boolean {
-        val trimmed = input.trim()
-        return trimmed.startsWith("http://") || trimmed.startsWith("https://")
     }
     
     /**
