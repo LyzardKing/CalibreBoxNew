@@ -31,8 +31,8 @@ android {
         applicationId = "com.example.calibreboxnew"
         minSdk = 26
         targetSdk = 37
-        versionCode = 10303
-        versionName = "1.3.2"
+        versionCode = 10402
+        versionName = "1.4.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // This makes the key available in your Manifest
