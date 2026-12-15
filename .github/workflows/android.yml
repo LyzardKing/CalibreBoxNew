@@ -16,8 +16,8 @@ jobs:
       - name: setup jdk
         uses: actions/setup-java@v6
         with:
-          java-version: 17
-          distribution: "adopt"
+            distribution: temurin
+            java-version: '25'
       - run: echo 'dropbox.key=${{ secrets.DROPBOX_KEY }}' > ./local.properties
       - name: Make Gradle executable
         run: chmod +x ./gradlew
