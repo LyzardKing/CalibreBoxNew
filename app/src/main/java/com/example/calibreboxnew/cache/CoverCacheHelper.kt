@@ -3,6 +3,7 @@ package com.example.calibreboxnew.cache
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.util.AtomicFile
 import android.util.LruCache
 import android.util.Log
 import java.io.File
@@ -20,6 +21,8 @@ object CoverCacheHelper {
     private const val TARGET_HEIGHT = 540
     private val foregroundDownloads = AtomicInteger()
     private val coverLocks = ConcurrentHashMap<String, Mutex>()
+    private val cacheWriteLocks = ConcurrentHashMap<String, Mutex>()
+    private val backgroundLoads = ConcurrentHashMap.newKeySet<String>()
     private val memoryCache = object : LruCache<String, Bitmap>(
         (Runtime.getRuntime().maxMemory() / 8).toInt()
     ) {
@@ -66,44 +69,91 @@ object CoverCacheHelper {
     ): Bitmap? {
         val key = "$libraryId/$bookId"
         memoryCache.get(key)?.let { return it }
+        val file = withContext(Dispatchers.IO) {
+            getCoverFile(context, libraryId, bookId)
+        }
+        loadCachedBitmap(key, file)?.let { return it }
+
+        var foregroundPriorityRegistered = false
+        if (!isBackground) {
+            foregroundDownloads.incrementAndGet()
+            foregroundPriorityRegistered = true
+        }
 
         val coverLock = coverLocks.computeIfAbsent(key) { Mutex() }
-        coverLock.lock()
-        var foregroundDownloadStarted = false
         try {
-            memoryCache.get(key)?.let { return it }
-            val file = withContext(Dispatchers.IO) {
-                getCoverFile(context, libraryId, bookId)
-            }
-            val cachedBitmap = withContext(Dispatchers.IO) {
-                if (file.exists() && file.length() > 0L) decodeSampledFile(file) else null
-            }
-            if (cachedBitmap != null) {
-                memoryCache.put(key, cachedBitmap)
-                return cachedBitmap
-            }
-
             if (isBackground) {
-                waitForForegroundDownloads()
-            } else {
-                foregroundDownloads.incrementAndGet()
-                foregroundDownloadStarted = true
+                // Background work waits without owning the book lock, allowing
+                // a visible grid request to take it first.
+                while (true) {
+                    waitForForegroundDownloads()
+                    if (coverLock.tryLock()) break
+                    delay(50)
+                }
+                backgroundLoads.add(key)
+            } else if (!coverLock.tryLock()) {
+                if (backgroundLoads.contains(key)) {
+                    // Don't make a visible item wait for a background network
+                    // request. Fetch independently, then atomically publish it.
+                    return downloadAndCache(key, file, download)
+                }
+                coverLock.lock()
             }
-            val imageBytes = download()
-            if (imageBytes.isEmpty()) return null
 
-            val bitmap = withContext(Dispatchers.IO) {
-                val decoded = decodeSampledBytes(imageBytes) ?: return@withContext null
-                FileOutputStream(file).use { it.write(imageBytes) }
-                decoded
+            try {
+                memoryCache.get(key)?.let { return it }
+                loadCachedBitmap(key, file)?.let { return it }
+                return downloadAndCache(key, file, download)
+            } finally {
+                coverLock.unlock()
             }
-            if (bitmap != null) {
-                memoryCache.put(key, bitmap)
-            }
-            return bitmap
         } finally {
-            if (foregroundDownloadStarted) foregroundDownloads.decrementAndGet()
-            coverLock.unlock()
+            if (isBackground) backgroundLoads.remove(key)
+            if (foregroundPriorityRegistered) foregroundDownloads.decrementAndGet()
+        }
+    }
+
+    private suspend fun loadCachedBitmap(key: String, file: File): Bitmap? {
+        val bitmap = withContext(Dispatchers.IO) {
+            if (file.exists() && file.length() > 0L) decodeSampledFile(file) else null
+        } ?: return null
+        memoryCache.put(key, bitmap)
+        return bitmap
+    }
+
+    private suspend fun downloadAndCache(
+        key: String,
+        file: File,
+        download: suspend () -> ByteArray
+    ): Bitmap? {
+        val imageBytes = download()
+        if (imageBytes.isEmpty()) return null
+
+        val bitmap = withContext(Dispatchers.IO) {
+            val decoded = decodeSampledBytes(imageBytes) ?: return@withContext null
+            writeCacheAtomically(key, file, imageBytes)
+            decoded
+        }
+        if (bitmap != null) memoryCache.put(key, bitmap)
+        return bitmap
+    }
+
+    private suspend fun writeCacheAtomically(key: String, file: File, bytes: ByteArray) {
+        val writeLock = cacheWriteLocks.computeIfAbsent(key) { Mutex() }
+        writeLock.lock()
+        try {
+            val atomicFile = AtomicFile(file)
+            var output: FileOutputStream? = null
+            try {
+                output = atomicFile.startWrite()
+                output.write(bytes)
+                atomicFile.finishWrite(output)
+            } catch (e: Exception) {
+                output?.let(atomicFile::failWrite)
+                throw e
+            }
+        } finally {
+            writeLock.unlock()
         }
     }
 

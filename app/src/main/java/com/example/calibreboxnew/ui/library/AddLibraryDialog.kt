@@ -18,6 +18,8 @@ import java.util.UUID
 
 @Composable
 fun AddLibraryDialog(
+    isDropboxLoggedIn: Boolean,
+    onDropboxLogin: () -> Unit,
     onDismiss: () -> Unit,
     onLibraryAdded: (Library) -> Unit
 ) {
@@ -74,6 +76,17 @@ fun AddLibraryDialog(
                 Spacer(Modifier.height(12.dp))
 
                 if (sourceType == LibrarySourceType.DROPBOX) {
+                    if (!isDropboxLoggedIn) {
+                        OutlinedButton(
+                            onClick = onDropboxLogin,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 12.dp)
+                        ) {
+                            Text("Sign in to Dropbox")
+                        }
+                    }
+
                     Text(
                         "Enter a Dropbox shared URL or folder path:",
                         style = MaterialTheme.typography.bodyMedium,

@@ -43,6 +43,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
@@ -289,6 +290,7 @@ class MainActivity : ComponentActivity() {
         
         // Load books when library changes or refresh is triggered
         LaunchedEffect(currentLibrary?.id, currentPath, refreshTrigger) {
+            val replaceCoverCacheWork = isRefreshing
             // Clear books immediately when library changes
             allBooks = emptyList()
             
@@ -308,7 +310,11 @@ class MainActivity : ComponentActivity() {
                                 OneTimeWorkRequestBuilder<CoverCacheWorker>()
                                     .setInputData(workDataOf("libraryId" to library.id))
                                     .build()
-                            WorkManager.getInstance(context).enqueue(cacheWorkRequest)
+                            WorkManager.getInstance(context).enqueueUniqueWork(
+                                "cover-cache-${library.id}",
+                                if (replaceCoverCacheWork) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP,
+                                cacheWorkRequest
+                            )
                         }
                     }
                 } catch (e: Exception) {
@@ -722,6 +728,8 @@ class MainActivity : ComponentActivity() {
             // Add Library Dialog
             if (showAddLibraryDialog) {
                 AddLibraryDialog(
+                    isDropboxLoggedIn = isLoggedIn,
+                    onDropboxLogin = { loginToDropbox() },
                     onDismiss = { showAddLibraryDialog = false },
                     onLibraryAdded = { library ->
                         val success = SettingsHelper.addLibrary(context, library)
@@ -738,6 +746,8 @@ class MainActivity : ComponentActivity() {
             // Library Management Sheet
             if (showLibraryManagement) {
                 LibraryManagementSheet(
+                    isDropboxLoggedIn = isLoggedIn,
+                    onDropboxLogin = { loginToDropbox() },
                     onDismiss = { showLibraryManagement = false },
                     onLibrariesChanged = {
                         libraries = SettingsHelper.getLibraries(context)

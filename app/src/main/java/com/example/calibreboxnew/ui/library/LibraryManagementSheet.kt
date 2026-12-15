@@ -20,6 +20,8 @@ import com.example.calibreboxnew.utils.DropboxUrlParser
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LibraryManagementSheet(
+    isDropboxLoggedIn: Boolean,
+    onDropboxLogin: () -> Unit,
     onDismiss: () -> Unit,
     onLibrariesChanged: () -> Unit
 ) {
@@ -98,6 +100,8 @@ fun LibraryManagementSheet(
     // Add Library Dialog
     if (showAddDialog) {
         AddLibraryDialog(
+            isDropboxLoggedIn = isDropboxLoggedIn,
+            onDropboxLogin = onDropboxLogin,
             onDismiss = { showAddDialog = false },
             onLibraryAdded = { library ->
                 SettingsHelper.addLibrary(context, library)
