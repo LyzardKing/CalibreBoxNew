@@ -17,6 +17,7 @@ import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -26,15 +27,14 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.dropbox.core.v2.files.FolderMetadata
 import com.dropbox.core.v2.files.Metadata
-import com.example.calibreboxnew.dropbox.DropboxHelper
-import kotlinx.coroutines.launch
+import com.example.calibreboxnew.CalibreBoxApp
 
 @Composable
 fun FileBrowser(
@@ -44,13 +44,25 @@ fun FileBrowser(
     var currentPath by remember { mutableStateOf("") }
     var files by remember { mutableStateOf<List<Metadata>>(emptyList()) }
     var hasCalibreDb by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
+    var isLoading by remember { mutableStateOf(true) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+    val context = LocalContext.current
+    val container = remember(context) { (context.applicationContext as CalibreBoxApp).container }
 
     LaunchedEffect(currentPath) {
-        scope.launch {
-            val result = DropboxHelper.listFolder(currentPath)
-            files = result?.entries ?: emptyList()
-            hasCalibreDb = files.any { it.name.equals("metadata.db", ignoreCase = true) }
+        isLoading = true
+        errorMessage = null
+        try {
+            val entries = container.dropboxApi.listFolder(currentPath)
+            files = entries
+            hasCalibreDb = entries.any { it.name.equals("metadata.db", ignoreCase = true) }
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            files = emptyList()
+            hasCalibreDb = false
+            errorMessage = e.message ?: "Could not list Dropbox folder."
+        } finally {
+            isLoading = false
         }
     }
 
@@ -68,37 +80,56 @@ fun FileBrowser(
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                 }
             }
-            Text(text = currentPath.ifEmpty { "/" }, style = MaterialTheme.typography.headlineSmall)
-            Spacer(modifier = Modifier.weight(1f))
+            Text(
+                text = currentPath.ifEmpty { "/" },
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.weight(1f)
+            )
             if (hasCalibreDb) {
                 Button(onClick = { onFolderSelected(currentPath) }) {
-                    Icon(Icons.Default.Check, contentDescription = "Select Folder")
-                    Spacer(modifier = Modifier.width(4.dp))
+                    Icon(Icons.Default.Check, contentDescription = null)
+                    Spacer(Modifier.width(4.dp))
                     Text("Select")
                 }
             }
         }
 
-        LazyColumn(modifier = Modifier.fillMaxSize()) {
-            items(files) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable {
-                            if (it is FolderMetadata) {
-                                currentPath = it.pathDisplay ?: ""
+        when {
+            isLoading -> Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(24.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 3.dp)
+            }
+            errorMessage != null -> Text(
+                text = errorMessage.orEmpty(),
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+            )
+            else -> LazyColumn(modifier = Modifier.fillMaxSize()) {
+                items(files) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                if (it is FolderMetadata) {
+                                    currentPath = it.pathDisplay ?: ""
+                                }
                             }
-                        }
-                        .padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = if (it is FolderMetadata) Icons.Default.Folder else Icons.AutoMirrored.Filled.InsertDriveFile,
-                        contentDescription = null,
-                        modifier = Modifier.size(24.dp)
-                    )
-                    Spacer(modifier = Modifier.width(16.dp))
-                    Text(text = it.name)
+                            .padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = if (it is FolderMetadata) Icons.Default.Folder
+                            else Icons.AutoMirrored.Filled.InsertDriveFile,
+                            contentDescription = null,
+                            modifier = Modifier.size(24.dp)
+                        )
+                        Spacer(Modifier.width(16.dp))
+                        Text(text = it.name)
+                    }
                 }
             }
         }

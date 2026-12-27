@@ -1,43 +1,70 @@
 package com.example.calibreboxnew.ui.library
 
-import androidx.compose.foundation.layout.*
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import com.example.calibreboxnew.db.DatabaseHelper
 import com.example.calibreboxnew.model.Library
 import com.example.calibreboxnew.model.LibrarySourceType
+import com.example.calibreboxnew.ui.viewmodel.AddLibraryState
 import com.example.calibreboxnew.utils.DropboxUrlParser
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.net.URI
-import java.util.UUID
 
 @Composable
 fun AddLibraryDialog(
     isDropboxLoggedIn: Boolean,
+    addState: AddLibraryState,
+    onAddLibrary: (input: String, name: String, sourceType: LibrarySourceType) -> Unit,
+    onResetAddState: () -> Unit,
     onDropboxLogin: () -> Unit,
     onDismiss: () -> Unit,
-    onLibraryAdded: (Library) -> Unit
+    onLibraryAdded: () -> Unit
 ) {
     var sourceType by remember { mutableStateOf(LibrarySourceType.DROPBOX) }
     var sourceMenuExpanded by remember { mutableStateOf(false) }
     var libraryInput by remember { mutableStateOf("") }
     var libraryName by remember { mutableStateOf("") }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
-    var isValidating by remember { mutableStateOf(false) }
+    val errorMessage = addState.errorMessage
+    val isValidating = addState.isAdding
+
+    LaunchedEffect(addState.succeeded) {
+        if (addState.succeeded) onLibraryAdded()
+    }
+
+    fun clearError() {
+        if (addState.errorMessage != null || addState.succeeded) onResetAddState()
+    }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!isValidating) onDismiss() },
         title = { Text("Add Library") },
         text = {
             Column(modifier = Modifier.fillMaxWidth()) {
                 Box {
                     OutlinedButton(
                         onClick = { sourceMenuExpanded = true },
+                        enabled = !isValidating,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
@@ -56,7 +83,7 @@ fun AddLibraryDialog(
                                 sourceType = LibrarySourceType.DROPBOX
                                 libraryInput = ""
                                 libraryName = ""
-                                errorMessage = null
+                                clearError()
                                 sourceMenuExpanded = false
                             }
                         )
@@ -66,7 +93,7 @@ fun AddLibraryDialog(
                                 sourceType = LibrarySourceType.OPDS
                                 libraryInput = ""
                                 libraryName = ""
-                                errorMessage = null
+                                clearError()
                                 sourceMenuExpanded = false
                             }
                         )
@@ -111,7 +138,7 @@ fun AddLibraryDialog(
                     value = libraryInput,
                     onValueChange = {
                         libraryInput = it
-                        errorMessage = null
+                        clearError()
                         if (libraryName.isEmpty()) {
                             when (sourceType) {
                                 LibrarySourceType.DROPBOX -> {
@@ -130,6 +157,7 @@ fun AddLibraryDialog(
                             }
                         }
                     },
+                    enabled = !isValidating,
                     label = {
                         Text(
                             if (sourceType == LibrarySourceType.DROPBOX) {
@@ -158,7 +186,11 @@ fun AddLibraryDialog(
 
                 OutlinedTextField(
                     value = libraryName,
-                    onValueChange = { libraryName = it },
+                    onValueChange = {
+                        libraryName = it
+                        clearError()
+                    },
+                    enabled = !isValidating,
                     label = { Text("Library Name") },
                     placeholder = { Text("My Books") },
                     modifier = Modifier.fillMaxWidth()
@@ -166,7 +198,7 @@ fun AddLibraryDialog(
 
                 if (errorMessage != null) {
                     Text(
-                        text = errorMessage!!,
+                        text = errorMessage,
                         color = MaterialTheme.colorScheme.error,
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.padding(top = 8.dp)
@@ -184,99 +216,8 @@ fun AddLibraryDialog(
             }
         },
         confirmButton = {
-            val context = LocalContext.current
-            val scope = rememberCoroutineScope()
-
             TextButton(
-                onClick = {
-                    val trimmedInput = libraryInput.trim()
-                    val trimmedName = libraryName.trim()
-
-                    if (trimmedInput.isEmpty()) {
-                        errorMessage = "Please enter a path or URL"
-                        return@TextButton
-                    }
-
-                    if (trimmedName.isEmpty()) {
-                        errorMessage = "Please enter a library name"
-                        return@TextButton
-                    }
-
-                    if (sourceType == LibrarySourceType.OPDS) {
-                        val uri = runCatching { URI(trimmedInput) }.getOrNull()
-                        if (uri == null ||
-                            uri.scheme !in setOf("http", "https") ||
-                            uri.host.isNullOrBlank()
-                        ) {
-                            errorMessage =
-                                "Please enter a valid OPDS URL starting with http:// or https://"
-                            return@TextButton
-                        }
-
-                        onLibraryAdded(
-                            Library(
-                                id = UUID.randomUUID().toString(),
-                                name = trimmedName,
-                                dropboxPath = "",
-                                sourceType = LibrarySourceType.OPDS,
-                                opdsUrl = uri.toASCIIString()
-                            )
-                        )
-                        return@TextButton
-                    }
-
-                    var extractedPath = DropboxUrlParser.extractPath(trimmedInput)
-                    var sharedLink: String? = null
-
-                    if (extractedPath == null) {
-                        errorMessage = "Invalid path format"
-                        return@TextButton
-                    }
-
-                    if (DropboxUrlParser.isSharedLink(extractedPath)) {
-                        sharedLink = extractedPath
-                        extractedPath = "/" + trimmedName.replace(" ", "_")
-                    }
-
-                    val finalPath = extractedPath
-                    val finalSharedLink = sharedLink
-
-                    isValidating = true
-                    errorMessage = null
-                    scope.launch {
-                        try {
-                            withContext(Dispatchers.IO) {
-                                DatabaseHelper.init(
-                                    context,
-                                    finalPath,
-                                    sharedLinkUrl = finalSharedLink,
-                                    libraryId = "temp_validation"
-                                )
-                            }
-
-                            onLibraryAdded(
-                                Library(
-                                    id = UUID.randomUUID().toString(),
-                                    name = trimmedName,
-                                    dropboxPath = finalPath,
-                                    isDefault = false,
-                                    sharedLinkUrl = finalSharedLink
-                                )
-                            )
-                        } catch (e: Exception) {
-                            isValidating = false
-                            errorMessage = when {
-                                e.message?.contains("not_found") == true ->
-                                    "Library not found. Please check the path."
-                                e.message?.contains("insufficient_permissions") == true ||
-                                    e.message?.contains("access_error") == true ->
-                                    "Permission denied. Make sure the library is shared with you."
-                                else ->
-                                    "Failed to access library: ${e.message}"
-                            }
-                        }
-                    }
-                },
+                onClick = { onAddLibrary(libraryInput, libraryName, sourceType) },
                 enabled = !isValidating
             ) {
                 if (isValidating) {
@@ -290,7 +231,7 @@ fun AddLibraryDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            TextButton(onClick = { if (!isValidating) onDismiss() }) {
                 Text("Cancel")
             }
         }

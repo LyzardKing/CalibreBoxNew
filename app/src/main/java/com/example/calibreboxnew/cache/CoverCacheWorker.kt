@@ -1,117 +1,88 @@
 package com.example.calibreboxnew.cache
 
-// In app/src/main/java/com/example/calibreboxnew/cache/CoverCacheWorker.kt
-
-
 import android.content.Context
 import android.util.Log
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
-import com.example.calibreboxnew.data.repositories.LibraryRepository
-import com.example.calibreboxnew.db.DatabaseHelper
-import com.example.calibreboxnew.dropbox.DropboxHelper
+import coil3.request.ImageRequest
+import coil3.request.SuccessResult
+import com.example.calibreboxnew.CalibreBoxApp
+import com.example.calibreboxnew.data.auth.DropboxAuthState
+import com.example.calibreboxnew.model.LibrarySourceType
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.withContext
-import java.io.ByteArrayOutputStream
+import kotlinx.coroutines.flow.first
 
 class CoverCacheWorker(
-    private val context: Context,
+    appContext: Context,
     workerParams: WorkerParameters
-) : CoroutineWorker(context, workerParams) {
+) : CoroutineWorker(appContext, workerParams) {
 
     override suspend fun doWork(): Result {
-        return withContext(Dispatchers.IO) {
-            val libraryId = inputData.getString("libraryId")
-            if (libraryId == null) {
-                Log.e("CoverCacheWorker", "Library ID is missing. Cannot cache covers.")
-                return@withContext Result.failure()
-            }
-            val library = LibraryRepository(context).getLibraryById(libraryId)
-            if (library == null) {
-                Log.e("CoverCacheWorker", "Library $libraryId no longer exists. Cannot cache covers.")
-                return@withContext Result.failure()
-            }
-            val calibreLibraryPath = library.dropboxPath
+        val libraryId = inputData.getString(KEY_LIBRARY_ID)
+        if (libraryId == null) {
+            Log.e(TAG, "Library ID is missing. Cannot cache covers.")
+            return Result.failure()
+        }
+        val container = (applicationContext as CalibreBoxApp).container
+        val library = container.settingsRepository.getLibrary(libraryId)
+        if (library == null) {
+            Log.e(TAG, "Library $libraryId no longer exists. Cannot cache covers.")
+            return Result.failure()
+        }
+        if (library.sourceType != LibrarySourceType.DROPBOX) return Result.success()
 
-            // Ensure Dropbox client is initialized. This is crucial for background work.
-            if (DropboxHelper.getClient() == null) {
-                // Try to initialize from saved credential (with refresh token support)
-                if (!DropboxHelper.initFromSavedCredential(context)) {
-                    Log.e("CoverCacheWorker", "Dropbox client not initialized. Cannot fetch covers.")
-                    return@withContext Result.failure()
-                }
-            }
-            if (DropboxHelper.getClient() == null) {
-                Log.e("CoverCacheWorker", "Dropbox client not initialized. Cannot fetch covers.")
-                return@withContext Result.failure()
-            }
+        if (container.dropboxSession.authState.value == DropboxAuthState.SignedOut ||
+            container.dropboxSession.authState.value == DropboxAuthState.Expired
+        ) {
+            container.dropboxSession.restore()
+        }
+        if (container.dropboxSession.client() == null) {
+            Log.w(TAG, "Dropbox is not signed in; skipping cover caching.")
+            return Result.success()
+        }
 
-            Log.d("CoverCacheWorker", "Starting background cover caching...")
+        val repository = container.calibreRepository(libraryId)
+        repository.sync(library)
+        val books = repository.books.value.filter { it.hasCover }
+        if (books.isEmpty()) return Result.success()
 
-            // Re-initialize DB to get the book list in the background thread
-            DatabaseHelper.init(context, calibreLibraryPath, sharedLinkUrl = library.sharedLinkUrl, libraryId = libraryId)
-            val books = DatabaseHelper.getBooks()
-
-            if (books.isEmpty()) {
-                Log.w("CoverCacheWorker", "No books found in the database. Nothing to cache.")
-                return@withContext Result.success()
-            }
-
-            val booksWithCovers = books.filter { it.has_cover == true }
-            val coversReady = booksWithCovers.chunked(MAX_PARALLEL_DOWNLOADS).sumOf { batch ->
-                coroutineScope {
-                    batch.map { book ->
-                        async {
-                            cacheCover(libraryId, calibreLibraryPath, library.sharedLinkUrl, book)
+        var coversReady = 0
+        books.chunked(MAX_PARALLEL_DOWNLOADS).forEach { batch ->
+            coversReady += coroutineScope {
+                batch.map { book ->
+                    async {
+                        try {
+                            val request = ImageRequest.Builder(applicationContext)
+                                .data(
+                                    DropboxCover(
+                                        libraryId = libraryId,
+                                        path = dropboxCoverPath(library, book.path),
+                                        sharedLinkUrl = library.sharedLinkUrl
+                                    )
+                                )
+                                .build()
+                            val result = container.coverImageLoader.execute(request)
+                            result is SuccessResult
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Log.w(TAG, "Failed to cache cover for '${book.title}' (ID: ${book.id})", e)
+                            false
                         }
-                    }.awaitAll().count { it }
-                }
+                    }
+                }.awaitAll().count { it }
             }
-            Log.d("CoverCacheWorker", "Background caching finished. Covers ready: $coversReady/${booksWithCovers.size}")
-            return@withContext Result.success()
         }
+        Log.d(TAG, "Background caching finished. Covers ready: $coversReady/${books.size}")
+        return Result.success()
     }
 
-    private suspend fun cacheCover(
-        libraryId: String,
-        libraryPath: String,
-        sharedLinkUrl: String?,
-        book: com.example.calibreboxnew.db.GetAllBookDetails
-    ): Boolean {
-        return try {
-            val cover = CoverCacheHelper.getOrLoadCover(
-                context = context,
-                libraryId = libraryId,
-                bookId = book.id,
-                isBackground = true
-            ) {
-                val coverPath = if (sharedLinkUrl != null) {
-                    "${book.path}/cover.jpg"
-                } else {
-                    "/${libraryPath.trim('/')}/${book.path}/cover.jpg".replace("//", "/")
-                }
-                val outputStream = ByteArrayOutputStream()
-                DropboxHelper.downloadThumbnail(
-                    context = context,
-                    path = coverPath,
-                    outputStream = outputStream,
-                    sharedLink = sharedLinkUrl
-                )
-                outputStream.toByteArray()
-            }
-            cover != null
-        } catch (e: Exception) {
-            if (e is CancellationException) throw e
-            Log.e("CoverCacheWorker", "Failed to cache cover for '${book.title}' (ID: ${book.id})", e)
-            false
-        }
-    }
-
-    private companion object {
-        const val MAX_PARALLEL_DOWNLOADS = 4
+    companion object {
+        const val KEY_LIBRARY_ID = "libraryId"
+        private const val TAG = "CoverCacheWorker"
+        private const val MAX_PARALLEL_DOWNLOADS = 4
     }
 }

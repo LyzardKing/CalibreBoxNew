@@ -1,5 +1,6 @@
 # Variables
 PACKAGE_NAME = com.example.calibreboxnew
+PACKAGE_NAME_TEST = com.example.calibreboxnew.test
 MAIN_ACTIVITY = com.example.calibreboxnew.MainActivity
 ADB = adb
 GRADLEW = ./gradlew
@@ -65,7 +66,7 @@ bump:
 
 ## logcat: View real-time logs from the app
 logcat:
-	$(ADB) logcat --pid=$$($(ADB) shell pidof -s $(PACKAGE_NAME))
+	$(ADB) logcat --pid=$$($(ADB) shell pidof -s $(PACKAGE_NAME_TEST))
 
 ## emulate: Launch the app in an Android emulator
 # sdkmanager "platform-tools" "emulator" "system-images;android-34;google_apis;x86_64"

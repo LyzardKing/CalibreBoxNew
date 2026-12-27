@@ -17,7 +17,7 @@ CREATE TABLE books ( id      INTEGER PRIMARY KEY AUTOINCREMENT,
                              sort      TEXT COLLATE NOCASE,
                              timestamp TEXT,
                              pubdate   TEXT,
-                             series_index REAL NOT NULL DEFAULT 1.0,
+                             series_index REAL DEFAULT 1.0,
                              author_sort TEXT COLLATE NOCASE,
                              isbn TEXT DEFAULT "" COLLATE NOCASE,
                              lccn TEXT DEFAULT "" COLLATE NOCASE,
@@ -90,3 +90,116 @@ GROUP BY
 ORDER BY
     b.title;
 
+
+CREATE TABLE series (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL COLLATE NOCASE,
+    sort TEXT COLLATE NOCASE,
+    link TEXT NOT NULL DEFAULT '',
+    UNIQUE(name)
+);
+
+CREATE TABLE books_series_link (
+    id INTEGER PRIMARY KEY,
+    book INTEGER NOT NULL,
+    series INTEGER NOT NULL,
+    UNIQUE(book)
+);
+
+CREATE TABLE publishers (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL COLLATE NOCASE,
+    sort TEXT COLLATE NOCASE,
+    link TEXT NOT NULL DEFAULT '',
+    UNIQUE(name)
+);
+
+CREATE TABLE books_publishers_link (
+    id INTEGER PRIMARY KEY,
+    book INTEGER NOT NULL,
+    publisher INTEGER NOT NULL,
+    UNIQUE(book)
+);
+
+CREATE TABLE tags (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL COLLATE NOCASE,
+    link TEXT NOT NULL DEFAULT '',
+    UNIQUE(name)
+);
+
+CREATE TABLE books_tags_link (
+    id INTEGER PRIMARY KEY,
+    book INTEGER NOT NULL,
+    tag INTEGER NOT NULL,
+    UNIQUE(book, tag)
+);
+
+CREATE TABLE identifiers (
+    id INTEGER PRIMARY KEY,
+    book INTEGER NOT NULL,
+    type TEXT NOT NULL DEFAULT "isbn" COLLATE NOCASE,
+    val TEXT NOT NULL COLLATE NOCASE,
+    UNIQUE(book, type)
+);
+
+CREATE TABLE ratings (
+    id INTEGER PRIMARY KEY,
+    rating INTEGER,
+    link TEXT NOT NULL DEFAULT '',
+    UNIQUE(rating)
+);
+
+CREATE TABLE books_ratings_link (
+    id INTEGER PRIMARY KEY,
+    book INTEGER NOT NULL,
+    rating INTEGER NOT NULL,
+    UNIQUE(book, rating)
+);
+
+getBookDetailsById:
+SELECT
+    b.id,
+    b.title,
+    b.path,
+    b.has_cover,
+    b.timestamp,
+    b.pubdate,
+    b.series_index,
+    isbn_identifier.val AS isbn,
+    c.text AS comment,
+    COALESCE((SELECT GROUP_CONCAT(a.name, ', ')
+       FROM books_authors_link bal
+       JOIN authors a ON bal.author = a.id
+      WHERE bal.book = b.id), '') AS authors,
+    COALESCE((SELECT GROUP_CONCAT(d.format || ':' || d.name, '|||SEP|||')
+       FROM data d WHERE d.book = b.id), '') AS formatsAndFiles,
+    COALESCE((SELECT GROUP_CONCAT(d.format || '|||' || d.uncompressed_size, '|||SEP|||')
+       FROM data d WHERE d.book = b.id), '') AS formatSizes,
+    (SELECT GROUP_CONCAT(lg.lang_code, ', ')
+       FROM books_languages_link bll
+       LEFT JOIN languages lg ON bll.lang_code = lg.id
+      WHERE bll.book = b.id) AS languages,
+    COALESCE((SELECT s.name
+       FROM books_series_link bsl
+       JOIN series s ON bsl.series = s.id
+      WHERE bsl.book = b.id LIMIT 1), '') AS seriesName,
+    COALESCE((SELECT p.name
+       FROM books_publishers_link bpl
+       JOIN publishers p ON bpl.publisher = p.id
+      WHERE bpl.book = b.id LIMIT 1), '') AS publisher,
+    COALESCE((SELECT GROUP_CONCAT(t.name, ', ')
+       FROM books_tags_link btl
+       JOIN tags t ON btl.tag = t.id
+      WHERE btl.book = b.id), '') AS tags,
+    (SELECT r.rating
+       FROM books_ratings_link brl
+       JOIN ratings r ON brl.rating = r.id
+      WHERE brl.book = b.id LIMIT 1) AS rating,
+    COALESCE((SELECT GROUP_CONCAT(i.type || ':' || i.val, '|||SEP|||')
+       FROM identifiers i WHERE i.book = b.id), '') AS identifiers
+FROM books b
+LEFT JOIN comments c ON c.book = b.id
+LEFT JOIN identifiers isbn_identifier
+  ON isbn_identifier.book = b.id AND isbn_identifier.type = 'isbn'
+WHERE b.id = ?;

@@ -10,25 +10,23 @@ import android.provider.OpenableColumns
 import android.util.Log
 import android.webkit.MimeTypeMap
 import androidx.core.net.toUri
+import com.example.calibreboxnew.CalibreBoxApp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import java.io.File
 import java.io.FileNotFoundException
+import java.security.MessageDigest
 
 /**
- * ContentProvider that downloads files from Dropbox on-demand.
- * This allows showing the Intent chooser immediately while deferring
- * the actual download until the user selects an app.
+ * ContentProvider that downloads files from Dropbox on demand. This allows showing the
+ * Intent chooser immediately while deferring the actual download until the user selects an app.
  */
 class DropboxFileProvider : ContentProvider() {
 
     companion object {
         private const val TAG = "DropboxFileProvider"
         private const val AUTHORITY_SUFFIX = ".dropboxprovider"
-        
-        /**
-         * Creates a content URI for a Dropbox file without downloading it.
-         */
+
         fun createUri(
             authority: String,
             dropboxPath: String,
@@ -37,9 +35,10 @@ class DropboxFileProvider : ContentProvider() {
             mimeType: String,
             sharedLinkUrl: String? = null
         ): Uri {
+            val extension = safeExtension(format)
             return "content://$authority$AUTHORITY_SUFFIX".toUri()
                 .buildUpon()
-                .appendPath("$fileName.${format.lowercase()}")
+                .appendPath("file.$extension")
                 .appendQueryParameter("path", dropboxPath)
                 .appendQueryParameter("fileName", fileName)
                 .appendQueryParameter("format", format)
@@ -51,16 +50,31 @@ class DropboxFileProvider : ContentProvider() {
                 }
                 .build()
         }
+
+        private fun safeExtension(format: String): String =
+            format.lowercase().takeIf { it.matches(Regex("[a-z0-9]{1,8}")) } ?: "bin"
+
+        private fun cacheFile(
+            context: android.content.Context,
+            dropboxPath: String,
+            fileName: String,
+            format: String,
+            sharedLinkUrl: String?
+        ): File {
+            val booksDir = File(context.cacheDir, "books").apply { mkdirs() }
+            val identity = "$dropboxPath|$fileName|$format|${sharedLinkUrl.orEmpty()}"
+            val digest = MessageDigest.getInstance("SHA-256")
+                .digest(identity.toByteArray(Charsets.UTF_8))
+                .take(12)
+                .joinToString("") { "%02x".format(it) }
+            return File(booksDir, "temp_$digest.${safeExtension(format)}")
+        }
     }
 
     override fun onCreate(): Boolean = true
 
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor? {
-        Log.d(TAG, "openFile called for URI: $uri")
-        
-        val context = context ?: throw IllegalStateException("Context is null")
-        
-        // Extract parameters from URI
+        val context = context ?: throw FileNotFoundException("Context is unavailable")
         val dropboxPath = uri.getQueryParameter("path")
             ?: throw FileNotFoundException("Missing path parameter")
         val fileName = uri.getQueryParameter("fileName")
@@ -70,62 +84,39 @@ class DropboxFileProvider : ContentProvider() {
         val sharedLinkUrl = uri.getQueryParameter("sharedLinkUrl")
 
         try {
-            // Create cache directory
-            val booksDir = File(context.cacheDir, "books")
-            if (!booksDir.exists()) {
-                booksDir.mkdirs()
-            }
-
-            val tempFile = File(booksDir, "temp_${fileName}.${format.lowercase()}")
-
-            // Download the file if it doesn't exist or is empty
+            val tempFile = cacheFile(context, dropboxPath, fileName, format, sharedLinkUrl)
             if (!tempFile.exists() || tempFile.length() == 0L) {
-                Log.d(TAG, "Downloading file from Dropbox: $dropboxPath")
-                if (sharedLinkUrl != null) {
-                    Log.d(TAG, "Using shared link: $sharedLinkUrl")
-                }
+                val app = context.applicationContext as CalibreBoxApp
                 tempFile.outputStream().use { stream ->
                     runBlocking(Dispatchers.IO) {
                         if (sharedLinkUrl != null) {
-                            DropboxHelper.downloadFileFromSharedLink(context, sharedLinkUrl, dropboxPath, stream)
+                            app.container.dropboxApi.downloadSharedFile(sharedLinkUrl, dropboxPath, stream)
                         } else {
-                            DropboxHelper.downloadFile(context, dropboxPath, stream)
+                            app.container.dropboxApi.downloadFile(dropboxPath, stream)
                         }
                     }
                 }
-                Log.d(TAG, "Download complete: ${tempFile.length()} bytes")
-            } else {
-                Log.d(TAG, "Using cached file: ${tempFile.length()} bytes")
+                tempFile.setLastModified(System.currentTimeMillis())
             }
-
             if (!tempFile.exists() || tempFile.length() == 0L) {
                 throw FileNotFoundException("Download failed or file is empty")
             }
-
-            // Return a file descriptor that the target app can read from
-            return ParcelFileDescriptor.open(
-                tempFile,
-                ParcelFileDescriptor.MODE_READ_ONLY
-            )
+            return ParcelFileDescriptor.open(tempFile, ParcelFileDescriptor.MODE_READ_ONLY)
+        } catch (e: FileNotFoundException) {
+            throw e
         } catch (e: Exception) {
-            Log.e(TAG, "Error opening file", e)
-            throw FileNotFoundException("Failed to download file: ${e.message}")
+            Log.e(TAG, "Error opening Dropbox file", e)
+            throw FileNotFoundException(e.message ?: "Failed to download file")
         }
     }
 
     override fun getType(uri: Uri): String {
-        // Return the MIME type passed in the URI, or detect from format
-        val mimeType = uri.getQueryParameter("mimeType")
-        if (mimeType != null) {
-            return mimeType
-        }
-        
+        uri.getQueryParameter("mimeType")?.takeIf(String::isNotBlank)?.let { return it }
         val format = uri.getQueryParameter("format")
         if (format != null) {
             return MimeTypeMap.getSingleton().getMimeTypeFromExtension(format.lowercase())
                 ?: "application/octet-stream"
         }
-        
         return "application/octet-stream"
     }
 
@@ -136,34 +127,25 @@ class DropboxFileProvider : ContentProvider() {
         selectionArgs: Array<out String>?,
         sortOrder: String?
     ): Cursor? {
-        // Extract file info from URI
         val fileName = uri.getQueryParameter("fileName") ?: return null
         val format = uri.getQueryParameter("format") ?: return null
-        
-        // Build display name with extension
+        val dropboxPath = uri.getQueryParameter("path").orEmpty()
+        val sharedLinkUrl = uri.getQueryParameter("sharedLinkUrl")
         val displayName = "$fileName.${format.lowercase()}"
-        
-        // Create cursor with file metadata for sharing apps
+
         val columns = projection ?: arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)
         val cursor = MatrixCursor(columns)
-        
         val values = arrayOfNulls<Any>(columns.size)
         for (i in columns.indices) {
             when (columns[i]) {
                 OpenableColumns.DISPLAY_NAME -> values[i] = displayName
                 OpenableColumns.SIZE -> {
-                    // Try to get cached file size, or estimate if not cached
-                    val context = context
-                    if (context != null) {
-                        try {
-                            val booksDir = File(context.cacheDir, "books")
-                            val tempFile = File(booksDir, "temp_${fileName}.${format.lowercase()}")
-                            values[i] = if (tempFile.exists()) tempFile.length() else null
-                        } catch (e: Exception) {
-                            values[i] = null
-                        }
+                    val ctx = context
+                    values[i] = if (ctx != null) {
+                        val file = cacheFile(ctx, dropboxPath, fileName, format, sharedLinkUrl)
+                        if (file.exists()) file.length() else null
                     } else {
-                        values[i] = null
+                        null
                     }
                 }
             }

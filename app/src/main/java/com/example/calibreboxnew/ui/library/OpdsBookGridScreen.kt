@@ -1,74 +1,74 @@
 package com.example.calibreboxnew.ui.library
 
-import android.graphics.Bitmap
-import android.util.Base64
-import android.util.Log
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Book
-import androidx.compose.material3.*
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
-import androidx.compose.runtime.*
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.platform.LocalContext
-import com.example.calibreboxnew.cache.CoverCacheHelper
+import coil3.compose.AsyncImage
 import com.example.calibreboxnew.opds.OpdsBook
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import androidx.compose.runtime.snapshotFlow
-import java.io.ByteArrayOutputStream
-import java.io.IOException
-import java.net.HttpURLConnection
-import java.net.URL
 
 @Composable
 fun OpdsBookGridScreen(
     libraryId: String,
     books: List<OpdsBook>,
-    gridState: LazyGridState,
     isRefreshing: Boolean,
     canLoadMore: Boolean,
     isLoadingMore: Boolean,
     onLoadMore: () -> Unit,
-    onLoadDetails: suspend (OpdsBook) -> OpdsBook,
     onBookSelected: (OpdsBook) -> Unit,
-    onError: (String) -> Unit,
     onRefresh: () -> Unit
 ) {
-    val scope = rememberCoroutineScope()
-    var loadingDetails by remember { mutableStateOf(false) }
+    val gridState = rememberLazyGridState()
 
-    LaunchedEffect(gridState, books.size, canLoadMore, isLoadingMore) {
+    LaunchedEffect(gridState, canLoadMore, books.size) {
+        if (!canLoadMore || books.isEmpty()) return@LaunchedEffect
         snapshotFlow {
-            gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
-        }.distinctUntilChanged().collectLatest { lastVisibleIndex ->
-            if (canLoadMore && !isLoadingMore &&
-                (books.isEmpty() || lastVisibleIndex >= books.size - 6)
-            ) {
-                onLoadMore()
-            }
+            val info = gridState.layoutInfo
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+            lastVisible >= books.lastIndex - 4
         }
+            .distinctUntilChanged()
+            .collect { nearEnd -> if (nearEnd) onLoadMore() }
     }
 
-    if (books.isEmpty() && !isRefreshing && !canLoadMore) {
+    if (books.isEmpty() && !isRefreshing) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text("No books found in this OPDS catalog.")
+            if (canLoadMore) {
+                CircularProgressIndicator(modifier = Modifier.size(32.dp))
+            } else {
+                Text("No books found in this OPDS catalog.")
+            }
         }
         return
     }
@@ -77,76 +77,39 @@ fun OpdsBookGridScreen(
         isRefreshing = isRefreshing,
         onRefresh = onRefresh
     ) {
-        LazyVerticalGrid(
-            columns = GridCells.Adaptive(minSize = 120.dp),
-            state = gridState,
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-            items(books, key = { "${libraryId}_${it.id}" }) { book ->
-                OpdsBookCoverItem(
-                    libraryId = libraryId,
-                    book = book,
-                    onClick = {
-                        if (book.detailsUrl.isNullOrBlank()) {
-                            onBookSelected(book)
-                        } else if (!loadingDetails) {
-                            loadingDetails = true
-                            scope.launch {
-                                try {
-                                    onBookSelected(onLoadDetails(book))
-                                } catch (e: IOException) {
-                                    onError(e.message ?: "Could not load book details")
-                                } finally {
-                                    loadingDetails = false
-                                }
-                            }
-                        }
-                    }
+        Box(modifier = Modifier.fillMaxSize()) {
+            LazyVerticalGrid(
+                columns = GridCells.Adaptive(minSize = 120.dp),
+                state = gridState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                items(books, key = { "${libraryId}_${it.id}" }) { book ->
+                    OpdsBookCoverItem(
+                        book = book,
+                        onClick = { onBookSelected(book) }
+                    )
+                }
+            }
+            if (isLoadingMore) {
+                CircularProgressIndicator(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(16.dp)
+                        .size(32.dp)
                 )
             }
-        }
-        if (isLoadingMore || loadingDetails) {
-            CircularProgressIndicator(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(16.dp)
-                    .size(32.dp)
-            )
         }
     }
 }
 
 @Composable
 private fun OpdsBookCoverItem(
-    libraryId: String,
     book: OpdsBook,
     onClick: () -> Unit
 ) {
-    var bitmap by remember(libraryId, book.id, book.coverUrl) {
-        mutableStateOf<Bitmap?>(null)
-    }
-    val context = LocalContext.current
-
-    LaunchedEffect(libraryId, book.id, book.coverUrl) {
-        val coverUrl = book.coverUrl ?: return@LaunchedEffect
-        try {
-            bitmap = CoverCacheHelper.getOrLoadCover(
-                context = context,
-                libraryId = libraryId,
-                bookId = book.id
-            ) {
-                loadCoverBytes(coverUrl)
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: IOException) {
-            Log.w("OpdsBookCoverItem", "Unable to load cover for '${book.title}'", e)
-        }
-    }
-
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
@@ -161,18 +124,18 @@ private fun OpdsBookCoverItem(
             elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
         ) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                if (bitmap != null) {
-                    Image(
-                        bitmap = bitmap!!.asImageBitmap(),
+                Icon(
+                    Icons.Default.Book,
+                    contentDescription = null,
+                    modifier = Modifier.size(48.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                book.coverUrl?.takeIf(String::isNotBlank)?.let { coverUrl ->
+                    AsyncImage(
+                        model = coverUrl,
                         contentDescription = book.title,
                         modifier = Modifier.fillMaxSize(),
                         contentScale = ContentScale.Crop
-                    )
-                } else {
-                    Icon(
-                        Icons.Default.Book,
-                        contentDescription = null,
-                        modifier = Modifier.size(48.dp)
                     )
                 }
             }
@@ -197,50 +160,3 @@ private fun OpdsBookCoverItem(
         }
     }
 }
-
-private suspend fun loadCoverBytes(coverUrl: String): ByteArray = withContext(Dispatchers.IO) {
-    if (coverUrl.startsWith("data:image/", ignoreCase = true)) {
-        val separator = coverUrl.indexOf(',')
-        if (separator < 0) throw IOException("Invalid inline OPDS cover")
-        val header = coverUrl.substring(0, separator)
-        val content = coverUrl.substring(separator + 1)
-        return@withContext try {
-            if (header.contains(";base64", ignoreCase = true)) {
-                Base64.decode(content, Base64.DEFAULT)
-            } else {
-                content.toByteArray()
-            }
-        } catch (e: IllegalArgumentException) {
-            throw IOException("Invalid inline OPDS cover data", e)
-        }
-    }
-
-    val connection = URL(coverUrl).openConnection() as HttpURLConnection
-    try {
-        connection.connectTimeout = 15_000
-        connection.readTimeout = 20_000
-        connection.setRequestProperty("User-Agent", "CalibreBoxNew/1.0")
-        if (connection.responseCode !in 200..299) {
-            throw IOException("Cover server returned HTTP ${connection.responseCode}")
-        }
-        connection.inputStream.use { input ->
-            val output = ByteArrayOutputStream()
-            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-            var totalBytes = 0
-            while (true) {
-                val count = input.read(buffer)
-                if (count < 0) break
-                totalBytes += count
-                if (totalBytes > MAX_COVER_BYTES) {
-                    throw IOException("OPDS cover exceeds the 8 MB size limit")
-                }
-                output.write(buffer, 0, count)
-            }
-            output.toByteArray()
-        }
-    } finally {
-        connection.disconnect()
-    }
-}
-
-private const val MAX_COVER_BYTES = 8 * 1024 * 1024
