@@ -1,5 +1,6 @@
 package com.example.calibreboxnew.cache
 
+import android.util.Log
 import coil3.ImageLoader
 import coil3.decode.DataSource
 import coil3.decode.ImageSource
@@ -37,6 +38,7 @@ private class DropboxCoverFetcher(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            Log.w(TAG, "Failed to fetch cover '${data.path}'", e)
             return null
         }
         if (bytes.isEmpty()) return null
@@ -45,5 +47,9 @@ private class DropboxCoverFetcher(
             mimeType = "image/jpeg",
             dataSource = DataSource.NETWORK
         )
+    }
+
+    private companion object {
+        const val TAG = "DropboxCoverFetcher"
     }
 }

@@ -3,13 +3,12 @@ package com.example.calibreboxnew.data.auth
 import com.dropbox.core.DbxApiException
 import com.dropbox.core.DbxException
 import com.dropbox.core.v2.DbxClientV2
+import com.dropbox.core.v2.files.DropboxThumbnailCompat
 import com.dropbox.core.v2.files.FileMetadata
 import com.dropbox.core.v2.files.GetMetadataErrorException
 import com.dropbox.core.v2.files.Metadata
 import com.dropbox.core.v2.files.PathOrLink
 import com.dropbox.core.v2.files.SharedLinkFileInfo
-import com.dropbox.core.v2.files.ThumbnailFormat
-import com.dropbox.core.v2.files.ThumbnailMode
 import com.dropbox.core.v2.files.ThumbnailSize
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -65,12 +64,7 @@ class DropboxApi(
         } else {
             PathOrLink.path(path)
         }
-        client.files()
-            .getThumbnailV2Builder(resource)
-            .withFormat(ThumbnailFormat.JPEG)
-            .withSize(ThumbnailSize.W480H320)
-            .withMode(ThumbnailMode.BESTFIT)
-            .start()
+        DropboxThumbnailCompat.getThumbnailV2(client, resource, ThumbnailSize.W480H320)
             .download(outputStream)
     }
 
