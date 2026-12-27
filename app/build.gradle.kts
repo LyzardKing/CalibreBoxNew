@@ -31,8 +31,8 @@ android {
         applicationId = "com.example.calibreboxnew"
         minSdk = 26
         targetSdk = 37
-        versionCode = 10403
-        versionName = "1.4.3"
+        versionCode = 10404
+        versionName = "1.4.4"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         manifestPlaceholders["appLabel"] = "CalibreBoxNew"
